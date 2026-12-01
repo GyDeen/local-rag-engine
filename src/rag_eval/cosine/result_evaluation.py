@@ -7,9 +7,9 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from rag_engine.evaluation import DEFAULT_EVALUATION_K
-from rag_engine.evaluation.cases import reference_answers
-from rag_engine.evaluation.cosine.metrics import recall_score, semantic_similarity
+from rag_eval import DEFAULT_EVALUATION_K
+from rag_eval.cases import reference_answers
+from rag_eval.cosine.metrics import recall_score, semantic_similarity
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -98,7 +98,9 @@ def evaluate_question_answer(
     ]
     result["citations"] = {
         "ids": cited_ids,
-        "unresolved_ids": [citation for citation in cited_ids if citation not in evidence],
+        "unresolved_ids": [
+            citation for citation in cited_ids if citation not in evidence
+        ],
         **reference_coverage(reference, cited_passages),
     }
     expected = reference.get("answer")
@@ -156,7 +158,9 @@ def evaluate_result(
         if embedder is not None:
             scores["evaluation"] = {
                 "cosine": (
-                    evaluate_question_answer(reference_document, response, embedder, k=k)
+                    evaluate_question_answer(
+                        reference_document, response, embedder, k=k
+                    )
                     if generated_document["generation_error"] is None
                     else None
                 ),

@@ -6,12 +6,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from rag_engine.evaluation.cases import reference_answers
-from rag_engine.evaluation.config import EvaluationSettings, JudgeSettings
-from rag_engine.evaluation.cosine import evaluate_question_answer
-from rag_engine.evaluation.llm_judge import evaluate_answer as judge_answer
-from rag_engine.evaluation.llm_judge.callers import JudgeAPIError, make_judge_caller
 from rag_engine.logging_config import log_operation
+from rag_eval.cases import reference_answers
+from rag_eval.config import EvaluationSettings, JudgeSettings
+from rag_eval.cosine import evaluate_question_answer
+from rag_eval.llm_judge import evaluate_answer as judge_answer
+from rag_eval.llm_judge.callers import JudgeAPIError, make_judge_caller
 
 
 def build_judge_caller(settings: JudgeSettings) -> Any:

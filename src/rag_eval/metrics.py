@@ -1,6 +1,6 @@
 """Compatibility imports for the cosine metrics, now under ``cosine/``."""
 
-from rag_engine.evaluation.cosine.metrics import (
+from rag_eval.cosine.metrics import (
     CitationKey,
     EvaluateField,
     ItemMatch,

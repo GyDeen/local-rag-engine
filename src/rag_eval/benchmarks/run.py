@@ -14,12 +14,6 @@ from typing import TYPE_CHECKING
 
 from rag_engine.cli.errors import run_cli
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST
-from rag_engine.evaluation import DEFAULT_EVALUATION_K
-from rag_engine.evaluation.cases import load_question_cases
-from rag_engine.evaluation.result_evaluation import (
-    evaluate_result,
-    summarize_question_results,
-)
 from rag_engine.exceptions import GenerationError
 from rag_engine.logging_config import configure_logging
 from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
@@ -33,6 +27,12 @@ from rag_engine.settings import (
     DEFAULT_EVIDENCE_CHAR_BUDGET,
     DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
     DEFAULT_FILE_LIMIT,
+)
+from rag_eval import DEFAULT_EVALUATION_K
+from rag_eval.cases import load_question_cases
+from rag_eval.result_evaluation import (
+    evaluate_result,
+    summarize_question_results,
 )
 
 if TYPE_CHECKING:

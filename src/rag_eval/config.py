@@ -14,11 +14,6 @@ from rag_engine.engine.rerank.llm_reranker.pipeline import (
     DEFAULT_SUPPLEMENT_LIMIT,
     MAX_SEARCH_ROUNDS,
 )
-from rag_engine.evaluation import DEFAULT_EVALUATION_K
-from rag_engine.evaluation.llm_judge.callers import (
-    DEFAULT_API_BASE_URL,
-    DEFAULT_JUDGE_MODEL,
-)
 from rag_engine.settings import (
     DEFAULT_COLLECTION_NAME,
     DEFAULT_CROSS_ENCODER_MODEL,
@@ -31,6 +26,11 @@ from rag_engine.settings import (
     PROJECT_ROOT,
     RERANKERS,
     validate_evidence_rank_limit,
+)
+from rag_eval import DEFAULT_EVALUATION_K
+from rag_eval.llm_judge.callers import (
+    DEFAULT_API_BASE_URL,
+    DEFAULT_JUDGE_MODEL,
 )
 
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs/evaluation.json"

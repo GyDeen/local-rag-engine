@@ -1278,7 +1278,7 @@ def test_the_llm_budgets_reach_the_exploration(monkeypatch):
     ],
 )
 def test_llm_budgets_must_be_positive(tmp_path, setting, value, message):
-    from rag_engine.evaluation.config import load_config
+    from rag_eval.config import load_config
 
     path = tmp_path / "evaluation.json"
     path.write_text(json.dumps({"generation": {setting: value}}))
@@ -1287,7 +1287,7 @@ def test_llm_budgets_must_be_positive(tmp_path, setting, value, message):
 
 
 def test_max_candidates_must_cover_the_supplement_limit(tmp_path):
-    from rag_engine.evaluation.config import load_config
+    from rag_eval.config import load_config
 
     path = tmp_path / "evaluation.json"
     path.write_text(
