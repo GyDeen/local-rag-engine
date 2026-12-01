@@ -57,15 +57,24 @@ async def main() -> None:
         assert status == 503 and data["ready"] is False
         status, schema = await request(app, "GET", "/openapi.json")
         assert status == 200 and "/api/v1/resolve" in schema["paths"]
-        status, _ = await request(app, "POST", "/api/v1/resolve", {})
-        assert status == 422
+        alarm_report = {
+            "code": "demo.fb.0002",
+            "env": {"versions": {}, "locale": "en-US"},
+        }
+        status, data = await request(app, "POST", "/api/v1/resolve", alarm_report)
+        assert status == 422, (status, data)
+        assert any(
+            error["loc"] == ["body", "question"] and error["type"] == "missing"
+            for error in data["detail"]
+        ), data
         status, data = await request(
             app,
             "POST",
             "/api/v1/resolve",
-            {"code": "demo.fb.0002", "env": {"versions": {}, "locale": "en-US"}},
+            {**alarm_report, "question": "What does demo.fb.0002 mean?"},
         )
-        assert status == 503 and "Backend not running" in data["detail"]
+        assert status == 503, (status, data)
+        assert data["detail"] == "Concurrency backend not connected", data
     assert app.state.phase == "stopped" and app.state.backend is None
     print("HTTP app startup, routes, validation, and shutdown passed.")
 
