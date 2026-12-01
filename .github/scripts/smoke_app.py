@@ -65,7 +65,7 @@ async def main() -> None:
             "/api/v1/resolve",
             {"code": "demo.fb.0002", "env": {"versions": {}, "locale": "en-US"}},
         )
-        assert status == 503 and "not connected" in data["detail"]
+        assert status == 503 and "Backend not running" in data["detail"]
     assert app.state.phase == "stopped" and app.state.backend is None
     print("HTTP app startup, routes, validation, and shutdown passed.")
 
