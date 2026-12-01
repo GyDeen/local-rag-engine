@@ -21,8 +21,6 @@ class RankingQuery:
             raise ValueError(f"{self.query_id}: expected one label per candidate row")
         if not np.isfinite(self.features).all() or not np.isfinite(self.relevance).all():
             raise ValueError(f"{self.query_id}: features and relevance must be finite")
-        if (self.relevance < 0).any():
-            raise ValueError(f"{self.query_id}: relevance must be nonnegative")
 
 
 class LinearClassifier(Protocol):
