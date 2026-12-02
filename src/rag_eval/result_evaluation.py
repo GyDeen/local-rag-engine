@@ -2,7 +2,7 @@
 
 import statistics
 
-from rag_engine.evaluation.cosine.result_evaluation import (
+from rag_eval.cosine.result_evaluation import (
     evaluate_output_files,
     evaluate_result,
     reference_coverage,

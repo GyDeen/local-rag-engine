@@ -6,14 +6,14 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from rag_engine.benchmarks.run import _run_case
 from rag_engine.engine.rerank.selection import stitch_evidence
 from rag_engine.engine.vector_store.backends import open_database
 from rag_engine.engine.vector_store.create_database import create_database
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
-from rag_engine.evaluation.result_evaluation import reference_coverage
 from rag_engine.ingestion import ingest_documents
 from rag_engine.ingestion.convert import attach_provenance
+from rag_eval.benchmarks.run import _run_case
+from rag_eval.result_evaluation import reference_coverage
 
 
 class Embedder:

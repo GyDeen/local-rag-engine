@@ -11,9 +11,9 @@ The runner assigns a case ID when omitted and reports coverage for labelled case
 ```bash
 export PYTHONPATH=src
 python -m pip install -r requirements/requirements-ingestion.txt
-python -m rag_engine.benchmarks.prepare linuxcnc
-python -m rag_engine.benchmarks.prepare techqa
-python -m rag_engine.benchmarks.prepare techmanualqa \
+python -m rag_eval.benchmarks.prepare linuxcnc
+python -m rag_eval.benchmarks.prepare techqa
+python -m rag_eval.benchmarks.prepare techmanualqa \
   --pdf-dir data/raw/verified-manuals
 ```
 
@@ -50,7 +50,7 @@ python -m rag_engine.cli.index --docs-root "$dataset/documents" \
   --database-path "$dataset/index" --collection benchmark --embedding-model "$embedding"
 
 # Evaluate that same application interface over labelled questions:
-python -m rag_engine.benchmarks.run "$dataset" --cases "$raw/cases.jsonl" \
+python -m rag_eval.benchmarks.run "$dataset" --cases "$raw/cases.jsonl" \
   --embedding-model "$embedding" \
   --output output/linuxcnc/retrieval/linuxcnc-application.json
 ```
@@ -62,6 +62,12 @@ The evaluator accepts `--reranker`, `--chunk-limit`, `--file-limit`,
 to evaluate generation through Ollama. The default evaluates retrieval only.
 `--limit 40 --seed 42` selects a reproducible sample
 with both answerability classes when possible; omit `--limit` for all cases.
+
+For a retrieval-only concurrency comparison, use `--concurrent-requests 4` in
+both runs and vary `--retrieval-workers` between 1 and 4. The report includes
+queries per second and retrieval latency percentiles, including time waiting for
+a worker. The runner warms the shared runtime before timing and scores results
+after the timed batch.
 
 Use fresh ingestion directories, indexes, and output files. Earlier prepared
 corpora and indexes used different source identifiers; rebuild through the new
@@ -182,5 +188,5 @@ The default judge runs locally through Ollama. Follow the [service setup](../SET
 to prepare the index and model, then run the example batch.
 
 ```bash
-PYTHONPATH=src python -m rag_engine.evaluation.run_all --cases examples/questions.jsonl
+PYTHONPATH=src python -m rag_eval.run_all --cases examples/questions.jsonl
 ```

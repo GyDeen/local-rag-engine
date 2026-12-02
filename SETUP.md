@@ -183,6 +183,10 @@ For local Python, export settings in the terminal before starting the app.
 Settings include `OLLAMA_MODEL`, `OLLAMA_HOST`, `RAG_RETRIEVAL_ONLY`,
 `RAG_GENERATION_CONCURRENCY`, and `RAG_GENERATION_QUEUE_SIZE`.
 
+`RAG_RETRIEVAL_CONCURRENCY` sets the number of simultaneous retrieval calls per
+server process and defaults to 1. `RAG_RETRIEVAL_QUEUE_SIZE` defaults to 32 waiting
+calls. When both limits are reached, the service returns HTTP 503 for new retrievals.
+
 Set `RAG_EVIDENCE_RANK_LIMIT` to a positive integer to limit stitching to the
 first ranked chunks. Leaving it unset uses the full candidate pool. The development
 retrieval and answer commands accept the same cutoff via `--evidence-rank-limit`.

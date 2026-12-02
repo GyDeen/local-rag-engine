@@ -8,16 +8,16 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from rag_engine.benchmarks.run import _run_case
 from rag_engine.engine.vector_store.backends import open_database
 from rag_engine.engine.vector_store.create_database import create_database
 from rag_engine.engine.vector_store.metadata_extraction import MetadataFieldRule
-from rag_engine.evaluation.result_evaluation import summarize_question_results
 from rag_engine.ingestion import ingest_documents
 from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
 from rag_engine.serving import answers
 from rag_engine.serving.app import create_app
 from rag_engine.serving.concurrency import create_backend
+from rag_eval.benchmarks.run import _run_case
+from rag_eval.result_evaluation import summarize_question_results
 
 
 class Embedder:

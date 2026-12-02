@@ -333,7 +333,7 @@ def test_package_import_does_not_import_model_or_database_libraries():
 
 
 def test_evaluation_config_preserves_question_batch_path_and_cutoff(tmp_path):
-    from rag_engine.evaluation.config import load_config
+    from rag_eval.config import load_config
 
     path = tmp_path / "config.json"
     path.write_text(
@@ -348,8 +348,8 @@ def test_evaluation_config_preserves_question_batch_path_and_cutoff(tmp_path):
 def test_batch_evaluation_accepts_questions_without_ids(
     runtime_dependencies, monkeypatch, override_cases
 ):
-    from rag_engine.evaluation import run_all
-    from rag_engine.evaluation.config import EvaluationConfig
+    from rag_eval import run_all
+    from rag_eval.config import EvaluationConfig
 
     deps = runtime_dependencies
     cases_file = deps.docs_root / "questions.jsonl"

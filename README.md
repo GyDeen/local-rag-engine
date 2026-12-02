@@ -64,12 +64,14 @@ flowchart TD
 | [`runtime/`](src/rag_engine/runtime) | `RagRuntime` holds the loaded embedder, index, and reranker. `RagService` uses those resources to turn a question into evidence and is shared by serving and evaluation. |
 | [`serving/app.py`](src/rag_engine/serving/app.py) | Defines the FastAPI routes and registers the backend in `app.state` at startup. |
 | [`serving/backend.py`](src/rag_engine/serving/backend.py) | Defines the backend interface that the routes call. |
-| [`serving/concurrency/`](src/rag_engine/serving/concurrency) | Implements that interface with `GenerationBackend`. One worker handles blocking retrieval, and a separate bounded pool handles optional generation. |
+| [`serving/concurrency/`](src/rag_engine/serving/concurrency) | Implements that interface with `GenerationBackend`. Separate bounded worker pools handle retrieval and optional generation. |
 | [`serving/models.py`](src/rag_engine/serving/models.py) | Defines the HTTP request and response schemas, including the shared evidence format. |
 | [`serving/answers.py`](src/rag_engine/serving/answers.py) | Sends the question and retrieved passages to Ollama and validates the answer and its citation IDs. |
 | [`cli/`](src/rag_engine/cli) | Provides commands for ingestion, index construction, and local development checks. |
-| [`benchmarks/`](src/rag_engine/benchmarks) | Prepares labelled question sets and measures retrieval through the shared application path. |
-| [`evaluation/`](src/rag_engine/evaluation) | Scores generated answers against references and evidence using similarity metrics or a model judge. |
+
+[rag_eval](src/rag_eval) is the offline evaluation package. It scores results
+against reference labels and includes [benchmark commands](src/rag_eval/benchmarks)
+that exercise the engine through its regular application interface.
 
 Shared defaults, logging, and error types live in [`settings.py`](src/rag_engine/settings.py),
 [`logging_config.py`](src/rag_engine/logging_config.py), and [`exceptions.py`](src/rag_engine/exceptions.py).

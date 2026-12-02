@@ -7,9 +7,9 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from rag_engine.evaluation import DEFAULT_EVALUATION_K
-from rag_engine.evaluation.cases import reference_answers
-from rag_engine.evaluation.cosine.metrics import recall_score, semantic_similarity
+from rag_eval import DEFAULT_EVALUATION_K
+from rag_eval.cases import reference_answers
+from rag_eval.cosine.metrics import recall_score, semantic_similarity
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer

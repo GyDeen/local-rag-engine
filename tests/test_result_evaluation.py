@@ -3,14 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from rag_engine.evaluation.config import EvaluationSettings
-from rag_engine.evaluation.cosine.metrics import ordered_item_matches
-from rag_engine.evaluation.cosine.result_evaluation import (
+from rag_eval.config import EvaluationSettings
+from rag_eval.cosine.metrics import ordered_item_matches
+from rag_eval.cosine.result_evaluation import (
     evaluate_output_files,
     evaluate_question_answer,
     evaluate_result,
 )
-from rag_engine.evaluation.judge_results import judge, judge_saved_results
+from rag_eval.judge_results import judge, judge_saved_results
 
 
 class IdenticalEmbedder:

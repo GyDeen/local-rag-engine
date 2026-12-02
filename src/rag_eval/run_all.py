@@ -7,12 +7,12 @@ from typing import Any
 
 from rag_engine.cli.errors import run_cli
 from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
-from rag_engine.evaluation import judge_results
-from rag_engine.evaluation.cases import load_question_cases, reference_answers
-from rag_engine.evaluation.config import EvaluationConfig, load_config
 from rag_engine.logging_config import configure_logging
 from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
 from rag_engine.serving.answers import answer_question
+from rag_eval import judge_results
+from rag_eval.cases import load_question_cases, reference_answers
+from rag_eval.config import EvaluationConfig, load_config
 
 
 def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
