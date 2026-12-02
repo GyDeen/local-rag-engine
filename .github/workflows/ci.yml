@@ -108,4 +108,4 @@ jobs:
       - name: Check HTTP lifecycle and routes
         run: >-
           docker run --rm --network none local-rag:app-ci
-          python .github/scripts/smoke_app.py
+          python .github/scripts/test_app_launched.py
