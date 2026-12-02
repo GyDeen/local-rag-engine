@@ -27,7 +27,9 @@ class ConcurrencyRetrievalConfig:
     def from_env(cls) -> ConcurrencyRetrievalConfig:
         return cls(
             max_concurrent=int(
-                os.getenv("RAG_RETRIEVAL_CONCURRENCY", str(DEFAULT_RETRIEVAL_CONCURRENCY))
+                os.getenv(
+                    "RAG_RETRIEVAL_CONCURRENCY", str(DEFAULT_RETRIEVAL_CONCURRENCY)
+                )
             ),
             max_queue=int(
                 os.getenv("RAG_RETRIEVAL_QUEUE_SIZE", str(DEFAULT_RETRIEVAL_QUEUE_SIZE))

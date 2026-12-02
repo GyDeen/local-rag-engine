@@ -125,7 +125,8 @@ def test_http_retrieval_runs_four_workers_and_rejects_overflow(
                 try:
                     await asyncio.gather(*(wait(event) for event in entered.values()))
                     rejected = await client.post(
-                        "/api/v1/retrieve", json={"question": "Which procedure documents a"}
+                        "/api/v1/retrieve",
+                        json={"question": "Which procedure documents a"},
                     )
                     assert rejected.status_code == 503
                     assert rejected.json()["detail"] == "Retrieval queue is full"
