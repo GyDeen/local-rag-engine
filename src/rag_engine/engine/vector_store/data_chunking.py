@@ -1,17 +1,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from rag_engine.engine.vector_store.chunk_metadata import (
     LABEL_LINE_PATTERN,
     SEE_ALSO_LINE_PATTERN,
     WARNING_CALLOUT_LINE_PATTERN,
-    extract_alarm_codes,
-    extract_related_commands,
-    extract_see_also,
-    extract_warnings,
 )
 from rag_engine.engine.vector_store.database_metadata_model import Chunk, MetadataValue
 from rag_engine.engine.vector_store.metadata_extraction import (
@@ -23,6 +19,7 @@ from rag_engine.logging_config import log_operation
 DEFAULT_CHUNK_SIZE = 1000
 DEFAULT_CHUNK_OVERLAP = 100
 DEFAULT_MINIMUM_CHUNK_SIZE = 200
+DEFAULT_MAX_CHUNK_TOKENS = 256
 OVERSIZED_CHUNK_THRESHOLD = 2500  # flag chunks larger than this for manual review
 
 HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -35,9 +32,7 @@ SENTENCE_END_BEFORE_BOUNDARY_PATTERN = re.compile(
 FENCE_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 FenceMarker = tuple[str, int]
 ChunkPiece = tuple[str, int, int]
-DERIVED_METADATA_KEYS = frozenset(
-    {"see_also", "related_commands", "alarm_codes", "warnings", "oversized"}
-)
+TokenCounter = Callable[[str], int]
 
 TABLE_ROW_PATTERN = re.compile(r"^\|.*\|$")
 CALLOUT_START_PATTERN = re.compile(
@@ -102,6 +97,29 @@ def _validate_chunk_settings(chunk_size: int, overlap: int) -> None:
 def _validate_minimum_chunk_size(minimum_chunk_size: int) -> None:
     if minimum_chunk_size <= 0:
         raise ValueError("minimum_chunk_size must be greater than zero")
+
+
+def _validate_token_settings(
+    max_chunk_tokens: int | None,
+    token_counter: TokenCounter | None,
+    overlap_tokens: int,
+) -> None:
+    if (max_chunk_tokens is None) != (token_counter is None):
+        raise ValueError("max_chunk_tokens and token_counter must be provided together")
+    if type(overlap_tokens) is not int or overlap_tokens < 0:
+        raise ValueError("overlap_tokens must be a nonnegative integer")
+    if max_chunk_tokens is None:
+        if overlap_tokens:
+            raise ValueError(
+                "overlap_tokens requires max_chunk_tokens and token_counter"
+            )
+        return
+    if type(max_chunk_tokens) is not int or max_chunk_tokens < 1:
+        raise ValueError("max_chunk_tokens must be a positive integer")
+    if not callable(token_counter):
+        raise ValueError("token_counter must be callable")
+    if overlap_tokens >= max_chunk_tokens:
+        raise ValueError("overlap_tokens must be smaller than max_chunk_tokens")
 
 
 def _parse_fence_marker(line: str) -> FenceMarker | None:
@@ -174,7 +192,9 @@ def find_callout_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def find_protected_spans(text: str) -> list[tuple[int, int]]:
+def find_protected_spans(
+    text: str, *, include_legacy_labels: bool = True
+) -> list[tuple[int, int]]:
     """Find code, tables, callouts and See Also lines that must stay whole."""
 
     lines = text.splitlines(keepends=True)
@@ -184,6 +204,12 @@ def find_protected_spans(text: str) -> list[tuple[int, int]]:
     for line in lines:
         line_starts.append(offset)
         offset += len(line)
+
+    def block_span(start_line: int, end_line: int) -> tuple[int, int]:
+        if include_legacy_labels:
+            return _extend_with_label(lines, line_starts, start_line, end_line)
+        end = line_starts[end_line] if end_line < len(lines) else len(text)
+        return line_starts[start_line], end
 
     spans: list[tuple[int, int]] = []
     i = 0
@@ -197,7 +223,7 @@ def find_protected_spans(text: str) -> list[tuple[int, int]]:
                 i += 1
             if i < len(lines):
                 i += 1
-            spans.append(_extend_with_label(lines, line_starts, start_line, i))
+            spans.append(block_span(start_line, i))
             continue
 
         if _is_callout_start(lines[i]):
@@ -213,10 +239,10 @@ def find_protected_spans(text: str) -> list[tuple[int, int]]:
             start_line = i
             while i < len(lines) and _is_table_row(lines[i]):
                 i += 1
-            spans.append(_extend_with_label(lines, line_starts, start_line, i))
+            spans.append(block_span(start_line, i))
             continue
 
-        if _is_see_also_line(lines[i]):
+        if include_legacy_labels and _is_see_also_line(lines[i]):
             start = line_starts[i]
             spans.append((start, start + len(lines[i])))
             i += 1
@@ -492,20 +518,17 @@ def _merge_small_pieces(
 def _build_chunk_metadata(
     piece_text: str,
     metadata_defaults: Mapping[str, MetadataValue],
+    *,
+    flag_oversized: bool = True,
 ) -> dict[str, MetadataValue]:
-    metadata: dict[str, MetadataValue] = {
-        **metadata_defaults,
-        "see_also": extract_see_also(piece_text),
-        "related_commands": extract_related_commands(piece_text),
-        "alarm_codes": extract_alarm_codes(piece_text),
-        "warnings": extract_warnings(piece_text),
+    metadata = {
+        key: value
+        for key, value in metadata_defaults.items()
+        if value not in (None, [], "")
     }
-    if len(piece_text) > OVERSIZED_CHUNK_THRESHOLD:
-        metadata["oversized"] = True
-
-    return {
-        key: value for key, value in metadata.items() if value not in (None, [], "")
-    }
+    if flag_oversized and len(piece_text) > OVERSIZED_CHUNK_THRESHOLD:
+        metadata.setdefault("oversized", True)
+    return metadata
 
 
 def _merge_small_chunks(
@@ -537,11 +560,7 @@ def _merge_small_chunks(
         merged_start = previous.start_offset
         merged_end = max(previous.end_offset, chunk.end_offset)
         merged_text = source_text[merged_start:merged_end]
-        metadata_defaults = {
-            key: value
-            for key, value in {**previous.metadata, **chunk.metadata}.items()
-            if key not in DERIVED_METADATA_KEYS
-        }
+        metadata_defaults = {**previous.metadata, **chunk.metadata}
         section = previous.section
         if chunk.section != previous.section:
             section = f"{previous.section} | {chunk.section}"
@@ -564,10 +583,201 @@ def _merge_small_chunks(
     return merged
 
 
+def _paragraph_spans(text: str) -> list[tuple[int, int]]:
+    """Return paragraph spans while retaining original line endings and offsets."""
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        if line.strip():
+            if start is None:
+                start = offset
+        elif start is not None:
+            spans.append((start, offset))
+            start = None
+        offset += len(line)
+    if start is not None:
+        spans.append((start, len(text)))
+    return spans
+
+
+def _structural_spans(text: str) -> list[tuple[int, int]]:
+    """Partition a section into paragraphs and protected Markdown blocks."""
+    protected = find_protected_spans(text, include_legacy_labels=False)
+    spans: list[tuple[int, int]] = []
+    cursor = 0
+    for start, end in protected:
+        spans.extend(
+            (gap_start + cursor, gap_end + cursor)
+            for gap_start, gap_end in _paragraph_spans(text[cursor:start])
+        )
+        spans.append((start, end))
+        cursor = end
+    spans.extend(
+        (start + cursor, end + cursor) for start, end in _paragraph_spans(text[cursor:])
+    )
+    return spans
+
+
+def _preferred_boundary(text: str, start: int, limit: int) -> int:
+    """Choose a semantic boundary at or before limit, falling back to a word."""
+    floor = start + max(1, (limit - start) // 2)
+    window = text[start:limit]
+    for pattern in (
+        r"\r?\n[ \t]*\r?\n",
+        r"[.!?。！？](?:[\"'”’)}\]]*)?[ \t]+",
+        r"\r?\n",
+        r"\s+",
+    ):
+        for match in reversed(list(re.finditer(pattern, window))):
+            candidate = start + match.end()
+            if candidate >= floor:
+                return candidate
+    return limit
+
+
+def _fitting_length(minimum: int, maximum: int, fits: Callable[[int], bool]) -> int:
+    """Probe from the short end so splitting a long block stays local."""
+    if minimum > maximum or not fits(minimum):
+        return 0
+    best = minimum
+    while best < maximum:
+        probe = min(2 * best, maximum)
+        if not fits(probe):
+            maximum = probe - 1
+            break
+        best = probe
+
+    # Tokenizer merges can make counts non-monotonic. Return a checked length
+    # even if the search skipped a longer candidate that could have fit.
+    while best < maximum:
+        probe = (best + maximum + 1) // 2
+        if fits(probe):
+            best = probe
+        else:
+            maximum = probe - 1
+    return best
+
+
+def _split_oversized_span(
+    text: str,
+    start: int,
+    end: int,
+    max_tokens: int,
+    count_tokens: TokenCounter,
+    overlap_tokens: int,
+) -> list[ChunkPiece]:
+    """Split one indivisible structural block, always respecting the token ceiling."""
+    result: list[ChunkPiece] = []
+    covered_end = start
+    overlap_start: int | None = None
+    while covered_end < end:
+        if text[covered_end].isspace():
+            covered_end += 1
+            continue
+        position = covered_end if overlap_start is None else overlap_start
+        length = _fitting_length(
+            covered_end - position + 1,
+            end - position,
+            lambda size: count_tokens(text[position : position + size].strip())
+            <= max_tokens,
+        )
+        if not length:
+            if overlap_start is not None:
+                # The overlap cannot fit with new content. Drop it and retry.
+                overlap_start = None
+                continue
+            raise ValueError("max_chunk_tokens is too small for one source character")
+
+        limit = position + length
+        if limit < end:
+            boundary = _preferred_boundary(text, position, limit)
+            if (
+                covered_end < boundary < limit
+                and count_tokens(text[position:boundary].strip()) <= max_tokens
+            ):
+                limit = boundary
+
+        piece = _trim_offsets(text[position:limit], position)
+        result.append(piece)
+        _, piece_start, piece_end = piece
+        covered_end = limit
+        overlap_start = None
+        if overlap_tokens and limit < end:
+            overlap = _fitting_length(
+                1,
+                piece_end - piece_start - 1,
+                lambda size: count_tokens(text[piece_end - size : piece_end].strip())
+                <= overlap_tokens,
+            )
+            if overlap:
+                overlap_start = piece_end - overlap
+    return result
+
+
+def _split_section_by_tokens(
+    text: str,
+    base_offset: int,
+    max_tokens: int,
+    count_tokens: TokenCounter,
+    overlap_tokens: int,
+) -> list[ChunkPiece]:
+    """Pack Markdown structural blocks and split blocks over budget."""
+    local_spans = _structural_spans(text)
+    chunks: list[ChunkPiece] = []
+    current_start: int | None = None
+    current_end = 0
+
+    def flush() -> None:
+        nonlocal current_start, current_end
+        if current_start is None:
+            return
+        value, start, end = _trim_offsets(
+            text[current_start:current_end], base_offset + current_start
+        )
+        if value:
+            chunks.append((value, start, end))
+        current_start = None
+
+    for block_start, block_end in local_spans:
+        block = text[block_start:block_end]
+        if count_tokens(block.strip()) > max_tokens:
+            flush()
+            pieces = _split_oversized_span(
+                text, block_start, block_end, max_tokens, count_tokens, overlap_tokens
+            )
+            chunks.extend(
+                (value, start + base_offset, end + base_offset)
+                for value, start, end in pieces
+            )
+            continue
+        if current_start is None:
+            current_start, current_end = block_start, block_end
+            continue
+        combined = text[current_start:block_end]
+        if count_tokens(combined.strip()) <= max_tokens:
+            current_end = block_end
+        else:
+            flush()
+            current_start, current_end = block_start, block_end
+    flush()
+    # Whitespace-only gaps between structural blocks are intentionally absent;
+    # no non-whitespace source content may be lost.
+    return chunks
+
+
 def _first_h1_title(text: str) -> str | None:
     """Return the text of the first level-1 heading, when present."""
-
+    active_fence: FenceMarker | None = None
     for line in text.splitlines():
+        if active_fence is not None:
+            if _closes_fence(line, active_fence):
+                active_fence = None
+            continue
+        opener = _parse_fence_marker(line)
+        if opener is not None:
+            active_fence = opener
+            continue
         if get_heading_level(line) == 1:
             return get_heading_text(line)
 
@@ -582,11 +792,16 @@ def chunk_markdown_file(
     document_metadata: Mapping[str, MetadataValue] | None = None,
     minimum_chunk_size: int = DEFAULT_MINIMUM_CHUNK_SIZE,
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
+    max_chunk_tokens: int | None = None,
+    token_counter: TokenCounter | None = None,
+    overlap_tokens: int = 0,
 ) -> list[Chunk]:
     """Read one Markdown file and split it into structure-aware chunks."""
 
-    _validate_chunk_settings(chunk_size, overlap)
-    _validate_minimum_chunk_size(minimum_chunk_size)
+    _validate_token_settings(max_chunk_tokens, token_counter, overlap_tokens)
+    if max_chunk_tokens is None:
+        _validate_chunk_settings(chunk_size, overlap)
+        _validate_minimum_chunk_size(minimum_chunk_size)
 
     docs_path = Path(docs_root).resolve()
     source_file = Path(file_path).resolve()
@@ -631,51 +846,53 @@ def chunk_markdown_file(
         if not stripped_section:
             return
 
-        if has_heading:
+        if has_heading and max_chunk_tokens is None:
             first_line = section_text.splitlines()[0].strip()
             if stripped_section == first_line:
                 return
 
         section_path = current_section_path()
-        protected_spans = find_protected_spans(section_text)
-        warning_spans = [
-            (section_start + span_start, section_start + span_end)
-            for span_start, span_end in _find_warning_spans(
+        pieces: list[ChunkPiece] = []
+        if max_chunk_tokens is not None and token_counter is not None:
+            pieces = _split_section_by_tokens(
                 section_text,
+                section_start,
+                max_chunk_tokens,
+                token_counter,
+                overlap_tokens,
+            )
+        else:
+            protected_spans = find_protected_spans(section_text)
+            warning_spans = _find_warning_spans(section_text, protected_spans)
+            for piece_text, piece_start, piece_end in _split_with_offsets_protected(
+                section_text,
+                section_start,
+                chunk_size,
+                overlap,
                 protected_spans,
-            )
-        ]
-
-        pieces: list[tuple[str, int, int]] = []
-        for piece_text, piece_start, piece_end in _split_with_offsets_protected(
-            section_text,
-            section_start,
-            chunk_size,
-            overlap,
-            protected_spans,
-        ):
-            contains_warning = any(
-                piece_start <= warning_start < piece_end
-                for warning_start, warning_end in warning_spans
-            )
-            if len(piece_text) > OVERSIZED_CHUNK_THRESHOLD and not contains_warning:
-                pieces.extend(
-                    _split_oversized_piece(
-                        piece_text,
-                        piece_start,
-                        chunk_size,
-                        overlap,
-                    )
+            ):
+                contains_warning = any(
+                    piece_start <= section_start + warning_start < piece_end
+                    for warning_start, _ in warning_spans
                 )
-            else:
-                pieces.append((piece_text, piece_start, piece_end))
+                if len(piece_text) > OVERSIZED_CHUNK_THRESHOLD and not contains_warning:
+                    pieces.extend(
+                        _split_oversized_piece(
+                            piece_text,
+                            piece_start,
+                            chunk_size,
+                            overlap,
+                        )
+                    )
+                else:
+                    pieces.append((piece_text, piece_start, piece_end))
 
-        pieces = _merge_small_pieces(
-            section_text,
-            section_start,
-            pieces,
-            minimum_chunk_size,
-        )
+            pieces = _merge_small_pieces(
+                section_text,
+                section_start,
+                pieces,
+                minimum_chunk_size,
+            )
 
         for piece_text, piece_start, piece_end in pieces:
             chunks.append(
@@ -688,7 +905,11 @@ def chunk_markdown_file(
                     start_offset=piece_start,
                     end_offset=piece_end,
                     text=piece_text,
-                    metadata=_build_chunk_metadata(piece_text, metadata_defaults),
+                    metadata=_build_chunk_metadata(
+                        piece_text,
+                        metadata_defaults,
+                        flag_oversized=max_chunk_tokens is None,
+                    ),
                 )
             )
             chunk_counter += 1
@@ -722,7 +943,9 @@ def chunk_markdown_file(
 
     flush_section(len(text), section_has_heading)
 
-    return _merge_small_chunks(chunks, text, minimum_chunk_size)
+    if max_chunk_tokens is None:
+        return _merge_small_chunks(chunks, text, minimum_chunk_size)
+    return chunks
 
 
 @log_operation("Document chunking")
@@ -733,10 +956,15 @@ def chunk_documents(
     metadata_by_document: Mapping[str, Mapping[str, MetadataValue]] | None = None,
     minimum_chunk_size: int = DEFAULT_MINIMUM_CHUNK_SIZE,
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
+    max_chunk_tokens: int | None = None,
+    token_counter: TokenCounter | None = None,
+    overlap_tokens: int = 0,
 ) -> list[Chunk]:
     """Chunk all Markdown documents in the documentation folder."""
 
-    _validate_minimum_chunk_size(minimum_chunk_size)
+    _validate_token_settings(max_chunk_tokens, token_counter, overlap_tokens)
+    if max_chunk_tokens is None:
+        _validate_minimum_chunk_size(minimum_chunk_size)
 
     all_chunks: list[Chunk] = []
     docs_path = Path(docs_root).resolve()
@@ -755,6 +983,9 @@ def chunk_documents(
                 document_metadata=document_metadata,
                 minimum_chunk_size=minimum_chunk_size,
                 metadata_fields=metadata_fields,
+                max_chunk_tokens=max_chunk_tokens,
+                token_counter=token_counter,
+                overlap_tokens=overlap_tokens,
             )
         )
 
