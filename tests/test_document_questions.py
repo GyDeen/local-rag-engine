@@ -23,6 +23,10 @@ from rag_eval.result_evaluation import summarize_question_results
 class Embedder:
     def __init__(self):
         self.queries = []
+        self.max_seq_length = 64
+        self.tokenizer = lambda text, **kwargs: {
+            "input_ids": list(range(len(text.split()) + 2))
+        }
 
     def encode(self, texts, normalize_embeddings=True):
         if isinstance(texts, str):
@@ -56,7 +60,6 @@ def test_ingest_index_and_question_without_labels_or_catalogue(tmp_path):
         output / "documents",
         database_path=database_path,
         collection_name="general",
-        minimum_chunk_size=1,
     )
     service = RagService(
         RagRuntime(
@@ -118,6 +121,7 @@ def test_document_metadata_controls_http_retrieval(tmp_path):
             name: {"region": ["AU", "NZ"]}
             for name in ("north.md", "south.md", "old.md")
         },
+        max_chunk_tokens=40,
     )
     service = RagService(
         RagRuntime(

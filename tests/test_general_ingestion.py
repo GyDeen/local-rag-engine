@@ -19,6 +19,10 @@ from rag_eval.result_evaluation import reference_coverage
 class Embedder:
     def __init__(self):
         self.queries = []
+        self.max_seq_length = 64
+        self.tokenizer = lambda text, **kwargs: {
+            "input_ids": list(range(len(text.split()) + 2))
+        }
 
     def encode(self, texts, normalize_embeddings=True):
         if isinstance(texts, str):
@@ -52,7 +56,6 @@ def test_ingest_and_index_preserve_source_names(tmp_path):
         output / "documents",
         database_path=database_path,
         collection_name="general",
-        minimum_chunk_size=1,
     )
     database = open_database(database_path=database_path, collection_name="general")
     chunks = database.similarity_search([1.0, 0.0], SearchFilters(), limit=3)

@@ -6,6 +6,7 @@ from rag_engine.engine.vector_store.data_chunking import (
     OVERSIZED_CHUNK_THRESHOLD,
     chunk_markdown_file,
 )
+from rag_engine.engine.vector_store.metadata_extraction import MetadataFieldRule
 
 
 class MarkdownChunkingTests(unittest.TestCase):
@@ -118,6 +119,171 @@ The code belongs to Parameters.
         self.assertIn(long_line, span)
         self.assertIn("```text", span)
         self.assertIn("End.", span)
+
+    def test_token_budget_is_independent_of_character_length(self):
+        long_word = "é" * 500
+        text = f"# Guide\n\n{long_word}\n\nalpha beta gamma delta epsilon zeta\n"
+        docs_root, source = self.make_file(text)
+        chunks = chunk_markdown_file(
+            source,
+            docs_root,
+            max_chunk_tokens=5,
+            token_counter=lambda value: len(value.split()) + 2,
+        )
+        self.assertTrue(any(long_word in chunk.text for chunk in chunks))
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.text), 1000)
+            self.assertLessEqual(len(chunk.text.split()) + 2, 5)
+            self.assertEqual(
+                chunk.text,
+                source.read_bytes().decode("utf-8")[
+                    chunk.start_offset : chunk.end_offset
+                ],
+            )
+
+    def test_fitting_code_block_stays_whole_without_blank_lines(self):
+        block = "```python\r\nx = 1\r\ny = 2\r\n```"
+        text = (
+            "# Guide\r\n\r\nIntroduction to this particular example.\r\n"
+            f"{block}\r\nAfter the code sample."
+        )
+        docs_root, source = self.make_file(text)
+        chunks = chunk_markdown_file(
+            source,
+            docs_root,
+            max_chunk_tokens=55,
+            token_counter=lambda value: len(value) + 2,
+        )
+        self.assertEqual(sum(block in chunk.text for chunk in chunks), 1)
+
+    def test_huge_protected_blocks_split_under_token_ceiling_and_cover_unicode(self):
+        text = (
+            "# Guide\r\n\r\n"
+            "| key | value |\r\n| --- | --- |\r\n"
+            + "| 設定 | "
+            + "長" * 250
+            + " |\r\n"
+            + "> [!NOTE]\r\n> "
+            + ("café data " * 80)
+            + "\r\n"
+            + "```text\r\n"
+            + "界" * 300
+            + "\r\n```\r\n"
+        )
+        docs_root, source = self.make_file(text)
+
+        def count(value):
+            return len(value) + 2
+
+        chunks = chunk_markdown_file(
+            source,
+            docs_root,
+            max_chunk_tokens=42,
+            token_counter=count,
+            overlap_tokens=8,
+        )
+        source_text = source.read_bytes().decode("utf-8")
+        covered = set()
+        previous_end = -1
+        for chunk in chunks:
+            self.assertLessEqual(count(chunk.text), 42)
+            self.assertEqual(
+                chunk.text, source_text[chunk.start_offset : chunk.end_offset]
+            )
+            self.assertGreater(chunk.end_offset, chunk.start_offset)
+            self.assertGreater(chunk.end_offset, previous_end)
+            previous_end = chunk.end_offset
+            covered.update(range(chunk.start_offset, chunk.end_offset))
+        for index, char in enumerate(source_text):
+            if not char.isspace():
+                self.assertIn(index, covered)
+
+    def test_custom_metadata_and_explicit_rules_survive_generic_extraction(self):
+        text = "# Guide\n\nPriority: 3\nEnabled: true\nSee Also: A-2\n\nBody.\n"
+        docs_root, source = self.make_file(text)
+        chunks = chunk_markdown_file(
+            source,
+            docs_root,
+            max_chunk_tokens=50,
+            token_counter=lambda value: len(value.split()) + 2,
+            metadata_fields={
+                "priority": MetadataFieldRule(labels=["Priority"], type="integer"),
+                "enabled": MetadataFieldRule(labels=["Enabled"], type="boolean"),
+            },
+            document_metadata={
+                "priority": 0,
+                "enabled": False,
+                "see_also": "caller value",
+                "warnings": False,
+                "alarm_codes": 0,
+                "oversized": "caller value",
+            },
+        )
+        metadata = chunks[0].metadata
+        self.assertEqual(metadata["priority"], 0)
+        self.assertIs(metadata["enabled"], False)
+        self.assertEqual(metadata["see_also"], "caller value")
+        self.assertIs(metadata["warnings"], False)
+        self.assertEqual(metadata["alarm_codes"], 0)
+        self.assertEqual(metadata["oversized"], "caller value")
+        self.assertNotIn("related_commands", metadata)
+
+    def test_alarm_and_see_also_text_does_not_generate_metadata(self):
+        docs_root, source = self.make_file(
+            "# A123456 Alarm\n\n**See Also:** Recovery\n\n> [!WARNING]\n> Stop."
+        )
+        [chunk] = chunk_markdown_file(
+            source, docs_root, max_chunk_tokens=200, token_counter=len
+        )
+        self.assertEqual(chunk.metadata, {"document_title": "A123456 Alarm"})
+
+    def test_fitting_table_and_callout_stay_whole(self):
+        text = (
+            "# Guide\n\nBefore.\n"
+            "| key | value |\n| --- | --- |\n| mode | safe |\n"
+            "> [!NOTE]\n> Keep power off.\n"
+            "After."
+        )
+        docs_root, source = self.make_file(text)
+        max_tokens = 17
+
+        def count(value):
+            return len(value.split()) + 2
+
+        chunks = chunk_markdown_file(
+            source,
+            docs_root,
+            max_chunk_tokens=max_tokens,
+            token_counter=count,
+        )
+        for block in (
+            "| key | value |\n| --- | --- |\n| mode | safe |",
+            "> [!NOTE]\n> Keep power off.",
+        ):
+            self.assertLessEqual(count(block), max_tokens)
+            self.assertEqual(sum(block in chunk.text for chunk in chunks), 1)
+
+    def test_nonmonotonic_counts_at_preferred_boundary(self):
+        text = "Done. abcdefghijk"
+        docs_root, source = self.make_file(text)
+
+        def count(value):
+            return 11 if value == "Done." else len(value) + 2
+
+        chunks = chunk_markdown_file(
+            source,
+            docs_root,
+            max_chunk_tokens=10,
+            token_counter=count,
+        )
+        self.assertEqual(chunks[0].text, "Done. ab")
+        self.assertEqual("".join(chunk.text for chunk in chunks), text)
+        self.assertTrue(all(count(chunk.text) <= 10 for chunk in chunks))
+
+    def test_h1_inside_code_does_not_become_document_title(self):
+        text = "```markdown\n# Example code\n```\n\nBody.\n"
+        chunks, _ = self.chunk_text(text)
+        self.assertEqual(chunks[0].metadata["document_title"], "Guide")
 
 
 if __name__ == "__main__":

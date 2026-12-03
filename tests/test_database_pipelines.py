@@ -30,12 +30,20 @@ class FakeEmbedder:
 
     def __init__(self):
         self.calls = []
+        self.max_seq_length = 64
+        self.tokenizer = FakeTokenizer()
 
     def encode(self, texts, normalize_embeddings=True):
         self.calls.append(texts)
         if isinstance(texts, str):
             return np.array([1.0, 0.0, 0.0])
         return np.array([[1.0, 0.0, 0.0] for _ in texts])
+
+
+class FakeTokenizer:
+    def __call__(self, text, add_special_tokens=True, truncation=False):
+        count = len(text.split()) + (2 if add_special_tokens else 0)
+        return {"input_ids": list(range(count))}
 
 
 @pytest.fixture
@@ -125,34 +133,84 @@ def test_build_rejects_existing_collection_and_allows_new_configuration(
             embedder,
             source_docs,
             database_path=path,
-            chunk_size=30,
-            overlap=5,
-            minimum_chunk_size=1,
+            max_chunk_tokens=10,
+            overlap_tokens=2,
         )
     assert len(embedder.calls) == 1
     new_count = create_database(
         embedder,
         source_docs,
         database_path=path,
-        collection_name="experiment_c30_o5",
-        chunk_size=30,
-        overlap=5,
-        minimum_chunk_size=1,
+        collection_name="experiment_t10_o2",
+        max_chunk_tokens=10,
+        overlap_tokens=2,
     )
     client = chromadb.PersistentClient(path=str(path))
     assert client.get_collection(DEFAULT_COLLECTION_NAME).count() == original_count
-    assert client.get_collection("experiment_c30_o5").count() == new_count
+    assert client.get_collection("experiment_t10_o2").count() == new_count
     assert new_count > original_count
 
 
-@pytest.mark.parametrize("chunk_size,overlap", [(0, 0), (100, -1), (10, 10)])
+@pytest.mark.parametrize(
+    "max_chunk_tokens,overlap_tokens",
+    [(0, 0), (10, -1), (10, 10), (65, 0), (True, 0), (10, False), (10.0, 0)],
+)
 def test_invalid_configuration_does_not_create_database(
-    tmp_path, source_docs, chunk_size, overlap
+    tmp_path, source_docs, max_chunk_tokens, overlap_tokens
 ):
     path = tmp_path / "index"
     with pytest.raises(ValueError):
         create_database(
-            FakeEmbedder(), source_docs, chunk_size, overlap, database_path=path
+            FakeEmbedder(),
+            source_docs,
+            database_path=path,
+            max_chunk_tokens=max_chunk_tokens,
+            overlap_tokens=overlap_tokens,
+        )
+    assert not path.exists()
+
+
+def test_index_defaults_to_model_limit_and_counts_prompt_and_special_tokens(
+    tmp_path, source_docs
+):
+    embedder = FakeEmbedder()
+    embedder.max_seq_length = 8
+    embedder.default_prompt_name = "passage"
+    embedder.prompts = {"passage": "Search passage: "}
+    tokenizer = embedder.tokenizer
+    embedder.tokenizer = Mock(wraps=tokenizer)
+
+    count = create_database(embedder, source_docs, database_path=tmp_path / "index")
+
+    assert count > 1
+    for call in embedder.tokenizer.call_args_list:
+        assert call.args[0].startswith("Search passage: ")
+        assert call.kwargs == {"add_special_tokens": True, "truncation": False}
+    for batch in embedder.calls:
+        for text in batch:
+            input_ids = tokenizer(f"Search passage: {text}")["input_ids"]
+            assert len(input_ids) <= embedder.max_seq_length
+
+
+def test_missing_embedder_prompt_does_not_create_database(tmp_path, source_docs):
+    embedder = FakeEmbedder()
+    embedder.default_prompt_name = "passage"
+    path = tmp_path / "index"
+    with pytest.raises(ValueError, match="default_prompt_name"):
+        create_database(embedder, source_docs, database_path=path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "legacy_option", ["chunk_size", "overlap", "minimum_chunk_size"]
+)
+def test_legacy_builder_options_do_not_create_database(
+    tmp_path, source_docs, legacy_option
+):
+    path = tmp_path / "index"
+    with pytest.raises(ValueError, match="Character-based indexing options"):
+        create_database(
+            FakeEmbedder(), source_docs, database_path=path, **{legacy_option: 10}
         )
     assert not path.exists()
 
@@ -235,18 +293,31 @@ def test_index_cli_passes_build_configuration(tmp_path, monkeypatch, capsys):
                 str(tmp_path),
                 "--collection",
                 "experiment",
-                "--chunk-size",
+                "--max-chunk-tokens",
                 "500",
-                "--overlap",
+                "--overlap-tokens",
                 "50",
             ]
         )
         == 0
     )
     assert builder.call_args.kwargs["docs_root"] == tmp_path
-    assert builder.call_args.kwargs["chunk_size"] == 500
-    assert builder.call_args.kwargs["overlap"] == 50
+    assert builder.call_args.kwargs["max_chunk_tokens"] == 500
+    assert builder.call_args.kwargs["overlap_tokens"] == 50
     assert json.loads(capsys.readouterr().out)["indexed_chunks"] == 12
+
+
+def test_index_cli_lets_builder_resolve_default_model_budget():
+    assert index_cli._parse_arguments([]).max_chunk_tokens is None
+
+
+@pytest.mark.parametrize(
+    "old_flag", ["--chunk-size", "--overlap", "--minimum-chunk-size"]
+)
+def test_index_cli_rejects_character_sizing_flags(old_flag):
+    with pytest.raises(SystemExit) as error:
+        index_cli._parse_arguments([old_flag, "10"])
+    assert error.value.code == 2
 
 
 def test_retrieval_import_does_not_load_creation_or_chroma():
