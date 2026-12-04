@@ -5,11 +5,13 @@ from rag_engine.engine.rerank.llm_reranker.strategy import (
     EvidenceAssessment,
     LLMCaller,
     LLMReranker,
+    RerankDecision,
 )
 
 __all__ = [
     "EvidenceAssessment",
     "LLMCaller",
     "LLMReranker",
+    "RerankDecision",
     "explore_evidence",
 ]

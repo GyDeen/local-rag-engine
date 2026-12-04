@@ -38,8 +38,8 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-chunk-tokens",
         type=int,
         help=(
-            "Maximum input tokens per chunk across configured tokenizers. Defaults to "
-            f"{DEFAULT_MAX_CHUNK_TOKENS} or the model's limit, whichever is lower."
+            "Maximum input tokens per chunk. Defaults to "
+            f"{DEFAULT_MAX_CHUNK_TOKENS} or the smallest configured model window."
         ),
     )
     parser.add_argument(
@@ -84,27 +84,16 @@ def main(argv: list[str] | None = None) -> int:
 
     from sentence_transformers import SentenceTransformer
 
-    embedder = SentenceTransformer(arguments.embedding_model)
-    tokenizer_names = list(arguments.chunk_tokenizer)
-    if arguments.reranker == "cross_encoder":
-        tokenizer_names.insert(0, arguments.cross_encoder_model)
-    additional_tokenizers = []
-    if tokenizer_names:
-        from transformers import AutoTokenizer
-
-        additional_tokenizers = [
-            embedder.tokenizer
-            if name == arguments.embedding_model
-            else AutoTokenizer.from_pretrained(name)
-            for name in dict.fromkeys(tokenizer_names)
-        ]
-
     count = create_database(
-        embedder=embedder,
+        embedder=SentenceTransformer(arguments.embedding_model),
         docs_root=arguments.docs_root,
         max_chunk_tokens=arguments.max_chunk_tokens,
         overlap_tokens=arguments.overlap_tokens,
-        additional_tokenizers=additional_tokenizers,
+        cross_encoder_model=(
+            arguments.cross_encoder_model
+            if arguments.reranker == "cross_encoder"
+            else None
+        ),
         manifest_path=arguments.manifest,
         metadata_by_document=metadata,
         metadata_fields=metadata_fields,

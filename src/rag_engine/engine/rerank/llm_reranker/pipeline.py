@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -8,8 +8,12 @@ from rag_engine.engine.rerank.candidate import (
     build_rerank_candidates,
     to_stored,
 )
+from rag_engine.engine.rerank.factory import create_rerank_strategy
 from rag_engine.engine.rerank.llm_reranker.search import search_unseen
-from rag_engine.engine.rerank.llm_reranker.strategy import LLMCaller, LLMReranker
+from rag_engine.engine.rerank.llm_reranker.strategy import (
+    LLMCaller,
+    RerankDecision,
+)
 from rag_engine.engine.vector_store.base import VectorSearch
 from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
 from rag_engine.exceptions import RetrievalError
@@ -130,6 +134,9 @@ def explore_evidence(
     one chunk, so widening ``initial_chunks`` past the character budget adds
     retrieval work without adding anything the model reads. File count is capped
     separately by ``file_limit``.
+
+    Exploration uses the LLM reranker's existing ``judge`` method for assessments
+    and follow-up queries. An injected strategy supplies that method and its file limit.
     """
     if (
         file_limit < 1
@@ -144,11 +151,12 @@ def explore_evidence(
     if rerank_strategy is None:
         if llm_caller is None:
             raise ValueError("The 'llm' reranker requires an llm_caller or strategy")
-        rerank_strategy = LLMReranker(llm_caller, file_limit=file_limit)
-    elif not isinstance(rerank_strategy, LLMReranker):
-        raise TypeError("LLM exploration requires an LLMReranker")
-    elif rerank_strategy.file_limit != file_limit:
+        rerank_strategy = create_rerank_strategy(
+            "llm", llm_caller=llm_caller, file_limit=file_limit
+        )
+    elif getattr(rerank_strategy, "file_limit") != file_limit:
         raise ValueError("file_limit must match the configured LLM reranker")
+    judge: Callable[..., RerankDecision] = getattr(rerank_strategy, "judge")
     pool = _load_bounded(initial_chunks, docs_root, pool_char_budget, pool_chunk_chars)
     seen = {candidate.chunk.chunk_id for candidate in pool}
     attempted: set[str] = set()
@@ -165,7 +173,6 @@ def explore_evidence(
         "coverage": {},
         "ranked_chunk_ids": [],
     }
-    assessment = None
     stop_reason = "no_candidates"
 
     if not pool:
@@ -181,7 +188,7 @@ def explore_evidence(
         }
 
     for round_index in range(max_rounds + 1):
-        outcome = rerank_strategy.judge(
+        outcome = judge(
             query,
             pool,
             input_context=input_context,
@@ -199,7 +206,7 @@ def explore_evidence(
                 "validation_errors": outcome.validation_errors,
             }
         )
-        if decision["sufficient"]:
+        if assessment.sufficient:
             stop_reason = "sufficient"
             break
         if round_index == max_rounds:
@@ -215,7 +222,7 @@ def explore_evidence(
         if not queries:
             # Every proposed query was already searched, so ask once for a
             # reformulation rather than ending the exploration on a repeat.
-            outcome = rerank_strategy.judge(
+            outcome = judge(
                 query,
                 pool,
                 input_context=input_context,
@@ -235,7 +242,7 @@ def explore_evidence(
                     "validation_errors": outcome.validation_errors,
                 }
             )
-            if decision["sufficient"]:
+            if assessment.sufficient:
                 stop_reason = "sufficient"
                 break
             queries = [
@@ -290,7 +297,7 @@ def explore_evidence(
     return {
         "chunks": [to_stored(candidate) for candidate in selected],
         "discovered": discovered,
-        "sufficient": decision["sufficient"],
+        "sufficient": assessment.sufficient,
         "stop_reason": stop_reason,
         "decision": decision,
         "assessment": assessment,
