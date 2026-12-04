@@ -7,7 +7,10 @@ import pytest
 
 from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.engine.rerank.candidate import build_rerank_candidates, to_stored
-from rag_engine.engine.rerank.llm_reranker.pipeline import explore_evidence
+from rag_engine.engine.rerank.llm_reranker.pipeline import (
+    ExplorationResult,
+    explore_evidence,
+)
 from rag_engine.engine.rerank.llm_reranker.search import search_unseen
 from rag_engine.engine.rerank.llm_reranker.strategy import LLMReranker
 from rag_engine.engine.rerank.selection import NOT_CONTINUOUS_MARKER, stitch_evidence
@@ -142,11 +145,11 @@ def test_targeted_query_stable_ids_and_multiple_chunks_per_file(
         file_limit=1,
         docs_root=tmp_path,
     )
-    assert result["sufficient"]
-    assert [c["chunk_id"] for c in result["chunks"]] == ["reset", "initial"]
+    assert result.assessment.sufficient
+    assert [c.chunk.chunk_id for c in result.ranked] == ["reset", "initial"]
     assert encoder.encode.call_args.args[0] == "queue reset procedure"
     assert len(json.loads(caller.call_args_list[0].args[1])["candidates"]) == 2
-    assert result["searches"][0]["returned_chunk_ids"] == ["reset"]
+    assert result.trace["searches"][0]["returned_chunk_ids"] == ["reset"]
 
 
 @pytest.mark.parametrize("reuse_strategy", [False, True])
@@ -165,15 +168,15 @@ def test_repeated_query_gets_one_reformulation_attempt_then_stops(reuse_strategy
         rerank_strategy=LLMReranker(caller) if reuse_strategy else None,
         max_rounds=4,
     )
-    assert result["stop_reason"] == "no_new_query"
+    assert result.stop_reason == "no_new_query"
     # Round 0 searched, round 1 repeated, then one reformulation request.
     assert caller.call_count == 3
     assert database.similarity_search.call_count == 1
     final_payload = json.loads(caller.call_args.args[1])
     assert "reset procedure" in final_payload["instruction"]
     assert final_payload["search_history"][0]["returned_chunk_ids"] == []
-    assert [entry["round"] for entry in result["judgments"]] == [0, 1, 1]
-    assert result["judgments"][-1]["reformulation"] is True
+    assert [entry["round"] for entry in result.trace["judgments"]] == [0, 1, 1]
+    assert result.trace["judgments"][-1]["reformulation"] is True
 
 
 def test_reformulation_spends_the_second_supplementary_round(tmp_path):
@@ -203,9 +206,9 @@ def test_reformulation_spends_the_second_supplementary_round(tmp_path):
         docs_root=tmp_path,
     )
     assert database.similarity_search.call_count == 2
-    assert len(result["searches"]) == 2
-    assert result["stop_reason"] == "sufficient"
-    assert result["sufficient"] is True
+    assert len(result.trace["searches"]) == 2
+    assert result.stop_reason == "sufficient"
+    assert result.assessment.sufficient is True
 
 
 @pytest.mark.parametrize("response", [verdict(["invented"]), verdict(["a", "b"])])
@@ -277,7 +280,10 @@ def test_context_budget_and_truncation_are_visible():
     candidates = json.loads(caller.call_args.args[1])["candidates"]
     assert len(candidates) == 1
     assert candidates[0]["truncated"]
-    assert result["chunks"][0]["text"] == "x" * 10
+    assert result.ranked[0].text == "x" * 10
+    assert result.ranked[0].truncated
+    assert result.evidence_pool[0].text == "x" * 30
+    assert [c.chunk.chunk_id for c in result.evidence_pool] == ["a", "b"]
 
 
 def test_empty_search_can_be_reformulated_in_next_round(tmp_path):
@@ -302,12 +308,12 @@ def test_empty_search_can_be_reformulated_in_next_round(tmp_path):
         llm_caller=caller,
         docs_root=tmp_path,
     )
-    assert result["sufficient"]
-    assert [s["query"] for s in result["searches"]] == [
+    assert result.assessment.sufficient
+    assert [s["query"] for s in result.trace["searches"]] == [
         "reset worker",
         "clear queue fault",
     ]
-    assert len(result["judgments"]) == 3
+    assert len(result.trace["judgments"]) == 3
 
 
 def test_missing_resolution_evidence_cannot_be_marked_sufficient():
@@ -320,7 +326,7 @@ def test_missing_resolution_evidence_cannot_be_marked_sufficient():
         database=Mock(),
         llm_caller=Mock(return_value=json.dumps(response)),
     )
-    assert not result["sufficient"]
+    assert not result.assessment.sufficient
 
 
 def test_invalid_decision_gets_one_correction_attempt():
@@ -332,8 +338,8 @@ def test_invalid_decision_gets_one_correction_attempt():
         database=Mock(),
         llm_caller=caller,
     )
-    assert result["sufficient"]
-    assert result["judgments"][0]["validation_errors"]
+    assert result.assessment.sufficient
+    assert result.trace["judgments"][0]["validation_errors"]
     assert "validation_error" in json.loads(caller.call_args.args[1])
 
 
@@ -365,16 +371,16 @@ def test_rerank_candidates_are_materialised_once(tmp_path):
     assert candidates[0].truncated is False
 
 
-def test_llm_reranker_satisfies_the_shared_strategy_contract():
+def test_llm_reranker_implements_the_shared_strategy_contract():
     candidates = build_rerank_candidates([chunk("a"), chunk("b", "other.md")])
     reranker = LLMReranker(Mock(return_value=verdict(["b", "a"])), file_limit=2)
 
-    assert isinstance(reranker, RerankStrategy)
+    assert RerankStrategy in type(reranker).__mro__
+    outcome = reranker.judge("alarm text", candidates)
 
-    ranked = reranker.rerank("alarm text", candidates)
-
-    assert [candidate.chunk.chunk_id for candidate in ranked] == ["b", "a"]
-    assert all(candidate.text for candidate in ranked)
+    assert outcome.assessment.sufficient
+    assert [candidate.chunk.chunk_id for candidate in outcome.ranked] == ["b", "a"]
+    assert reranker.rerank("alarm text", candidates) == outcome.ranked
 
 
 def test_llm_strategy_uses_its_configured_file_limit_for_every_judgment():
@@ -382,7 +388,7 @@ def test_llm_strategy_uses_its_configured_file_limit_for_every_judgment():
     caller = Mock(return_value=verdict(["a", "b"]))
     reranker = LLMReranker(caller, file_limit=2, max_attempts=1)
 
-    ranked = reranker.rerank("alarm text", candidates)
+    ranked = reranker.judge("alarm text", candidates).ranked
     assert [candidate.chunk.chunk_id for candidate in ranked] == ["a", "b"]
     assert json.loads(caller.call_args.args[1])["file_limit"] == 2
 
@@ -391,7 +397,7 @@ def test_llm_strategy_uses_its_configured_file_limit_for_every_judgment():
     with pytest.raises(AttributeError):
         reranker.file_limit = 1
 
-    ranked = reranker.rerank("another alarm", candidates)
+    ranked = reranker.judge("another alarm", candidates).ranked
     assert [candidate.chunk.chunk_id for candidate in ranked] == ["a", "b"]
     assert json.loads(caller.call_args.args[1])["file_limit"] == 2
 
@@ -414,14 +420,15 @@ def test_exploration_rejects_a_different_file_limit_for_a_loaded_strategy():
 def test_cross_encoder_reranker_scores_and_sorts(monkeypatch):
     from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
 
-    model = Mock()
+    model = Mock(prompts={}, default_prompt_name=None, max_seq_length=512)
+    model.preprocess.return_value = {"input_ids": Mock(shape=(3, 512))}
     model.predict.return_value = [0.2, 0.9, 0.5]
     monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
 
     candidates = build_rerank_candidates([chunk("a"), chunk("b"), chunk("c")])
     reranker = cross_encoder.CrossEncoderReranker("local-cross-encoder")
 
-    assert isinstance(reranker, RerankStrategy)
+    assert RerankStrategy in type(reranker).__mro__
 
     ranked = reranker.rerank("reset the queue", candidates)
 
@@ -432,6 +439,35 @@ def test_cross_encoder_reranker_scores_and_sorts(monkeypatch):
         == [("reset the queue", "Documented procedure")] * 3
     )
     assert [candidate.chunk.chunk_id for candidate in candidates] == ["a", "b", "c"]
+    assert model.predict.call_args.kwargs["processing_kwargs"] == {
+        "text": {"truncation": False},
+        "chat_template": {"truncation": False},
+    }
+
+
+def test_cross_encoder_checks_the_complete_input_before_scoring(monkeypatch):
+    from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
+    from rag_engine.exceptions import RerankingError
+
+    model = Mock(
+        prompts={"query": "Search: "}, default_prompt_name="query", max_seq_length=12
+    )
+    model.preprocess.return_value = {"input_ids": Mock(shape=(1, 13))}
+    monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
+    reranker = cross_encoder.CrossEncoderReranker("local-cross-encoder")
+
+    with pytest.raises(RerankingError, match="13 tokens.*12 tokens"):
+        reranker.rerank("reset the queue", build_rerank_candidates([chunk("a")]))
+
+    model.preprocess.assert_called_once_with(
+        [("reset the queue", "Documented procedure")],
+        prompt="Search: ",
+        processing_kwargs={
+            "text": {"truncation": False},
+            "chat_template": {"truncation": False},
+        },
+    )
+    model.predict.assert_not_called()
 
 
 def test_cross_encoder_reranker_skips_the_model_without_candidates(monkeypatch):
@@ -473,7 +509,8 @@ def test_retrieval_reranks_before_generation(tmp_path, monkeypatch):
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 
     (tmp_path / "manual.md").write_text(LONG_TEXT)
-    model = Mock()
+    model = Mock(prompts={}, default_prompt_name=None, max_seq_length=512)
+    model.preprocess.return_value = {"input_ids": Mock(shape=(1, 100))}
     model.predict.return_value = [0.9]
     monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
 
@@ -1009,8 +1046,7 @@ def test_the_file_limit_still_caps_distinct_files():
     assert len({tuple(c.chunk.source_path) for c in stitched}) == 2
 
 
-def test_exploration_reports_the_chunks_its_searches_found(tmp_path):
-    """Discovery is returned, not discarded, so callers can stitch it."""
+def test_exploration_returns_full_text_for_discovered_chunks(tmp_path):
 
     (tmp_path / "manual.md").write_text(LONG_TEXT)
     caller = Mock(
@@ -1033,52 +1069,44 @@ def test_exploration_reports_the_chunks_its_searches_found(tmp_path):
         docs_root=tmp_path,
     )
 
-    assert [c.chunk_id for c in result["discovered"]] == ["reset"]
+    assert [c.chunk.chunk_id for c in result.evidence_pool] == ["initial", "reset"]
+    assert result.evidence_pool[1].text == LONG_TEXT
 
 
-def test_the_llm_path_stitches_sections_its_searches_discovered(tmp_path, monkeypatch):
-    """A section only the search found still gets completed, not passed through."""
-
-    import rag_engine.engine.rerank.llm_reranker.pipeline as reranker_pipeline
-    import rag_engine.engine.retrieve.pipeline as retrieve_pipeline
+def test_the_llm_path_stitches_sections_its_searches_discovered(tmp_path):
+    from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 
     (tmp_path / "manual.md").write_text(DOCUMENT)
     initial = slice_chunk_object("first", DOCUMENT, 0, 200)
     found = slice_chunk_object("second", DOCUMENT, 200, 400)
 
-    monkeypatch.setattr(
-        retrieve_pipeline, "retrieve_candidate_chunks", lambda **kwargs: [initial]
+    database = Mock()
+    database.similarity_search.side_effect = [[initial], [found]]
+    caller = Mock(
+        side_effect=[
+            verdict(["first"], False, ["find reset procedure"]),
+            verdict(["second"]),
+        ]
     )
 
-    def fake_exploration(**kwargs):
-        return {
-            "chunks": [slice_chunk("second", DOCUMENT, 200, 400)],
-            "discovered": [found],
-            "sufficient": False,
-            "stop_reason": "round_budget",
-            "decision": {"sufficient": False},
-            "assessment": None,
-            "searches": [],
-            "judgments": [],
-        }
-
-    monkeypatch.setattr(reranker_pipeline, "explore_evidence", fake_exploration)
-
-    retrieval = retrieve_pipeline.retrieve_evidence(
+    retrieval = retrieve_evidence(
         query_text="fault",
         embedder=embedder(),
-        database=Mock(),
+        database=database,
         reranker="llm",
-        llm_caller=object(),
+        llm_caller=caller,
         file_limit=1,
         docs_root=tmp_path,
+        llm_pool_chunk_chars=80,
     )
 
-    # "second" was never in the initial pool, so without the gathered pool this
-    # section could only be passed through unchanged.
+    assert retrieval.trace["searches"][0]["returned_chunk_ids"] == ["second"]
+    seen_by_llm = json.loads(caller.call_args.args[1])["candidates"]
+    assert all(candidate["truncated"] for candidate in seen_by_llm)
     assert len(retrieval.evidence) == 1
     assert retrieval.evidence[0].chunk.chunk_id == "first"
     assert retrieval.evidence[0].text == DOCUMENT[0:400]
+    assert retrieval.evidence[0].all_chunk_ids() == ("first", "second")
 
 
 def test_the_same_question_drives_recall_and_reranking(monkeypatch):
@@ -1118,7 +1146,6 @@ def test_llm_chunk_limit_only_applies_to_the_llm_reranker(tmp_path, monkeypatch)
     """The two strategies can retrieve different numbers of candidates."""
 
     import rag_engine.engine.rerank.cross_encoder as ce_package
-    import rag_engine.engine.rerank.llm_reranker.pipeline as reranker_pipeline
     import rag_engine.engine.retrieve.pipeline as retrieve_pipeline
 
     (tmp_path / "manual.md").write_text(LONG_TEXT)
@@ -1129,19 +1156,13 @@ def test_llm_chunk_limit_only_applies_to_the_llm_reranker(tmp_path, monkeypatch)
         return [slice_chunk_object("only", LONG_TEXT, 0, len(LONG_TEXT))]
 
     monkeypatch.setattr(retrieve_pipeline, "retrieve_candidate_chunks", fake_candidates)
+    candidates = build_rerank_candidates(
+        [slice_chunk("only", LONG_TEXT, 0, len(LONG_TEXT))]
+    )
     monkeypatch.setattr(
-        reranker_pipeline,
+        retrieve_pipeline,
         "explore_evidence",
-        lambda **kwargs: {
-            "chunks": [slice_chunk("only", LONG_TEXT, 0, len(LONG_TEXT))],
-            "discovered": [],
-            "sufficient": False,
-            "stop_reason": "stub",
-            "decision": {},
-            "assessment": None,
-            "searches": [],
-            "judgments": [],
-        },
+        Mock(return_value=ExplorationResult(candidates, candidates, None, "stub", {})),
     )
 
     class StubReranker:
@@ -1171,7 +1192,6 @@ def test_llm_chunk_limit_only_applies_to_the_llm_reranker(tmp_path, monkeypatch)
 
 
 def test_llm_chunk_limit_falls_back_and_is_validated(tmp_path, monkeypatch):
-    import rag_engine.engine.rerank.llm_reranker.pipeline as reranker_pipeline
     import rag_engine.engine.retrieve.pipeline as retrieve_pipeline
 
     asked: list[int] = []
@@ -1182,18 +1202,9 @@ def test_llm_chunk_limit_falls_back_and_is_validated(tmp_path, monkeypatch):
 
     monkeypatch.setattr(retrieve_pipeline, "retrieve_candidate_chunks", fake_candidates)
     monkeypatch.setattr(
-        reranker_pipeline,
+        retrieve_pipeline,
         "explore_evidence",
-        lambda **kwargs: {
-            "chunks": [],
-            "discovered": [],
-            "sufficient": False,
-            "stop_reason": "stub",
-            "decision": {},
-            "assessment": None,
-            "searches": [],
-            "judgments": [],
-        },
+        Mock(return_value=ExplorationResult([], [], None, "stub", {})),
     )
 
     # Unset: the LLM reranker uses chunk_limit like every other strategy.
@@ -1224,26 +1235,11 @@ def test_llm_chunk_limit_falls_back_and_is_validated(tmp_path, monkeypatch):
 def test_the_llm_budgets_reach_the_exploration(monkeypatch):
     """Each configured budget is handed to explore_evidence unchanged."""
 
-    import rag_engine.engine.rerank.llm_reranker.pipeline as reranker_pipeline
     import rag_engine.engine.retrieve.pipeline as retrieve_pipeline
 
-    received = {}
-
-    def fake_exploration(**kwargs):
-        received.update(kwargs)
-        return {
-            "chunks": [],
-            "discovered": [],
-            "sufficient": False,
-            "stop_reason": "stub",
-            "decision": {},
-            "assessment": None,
-            "searches": [],
-            "judgments": [],
-        }
-
     monkeypatch.setattr(retrieve_pipeline, "retrieve_candidate_chunks", lambda **k: [])
-    monkeypatch.setattr(reranker_pipeline, "explore_evidence", fake_exploration)
+    explore = Mock(return_value=ExplorationResult([], [], None, "stub", {}))
+    monkeypatch.setattr(retrieve_pipeline, "explore_evidence", explore)
 
     question = "How should I diagnose a worker timeout?"
     filters = SearchFilters({"product": "North"})
@@ -1260,6 +1256,7 @@ def test_the_llm_budgets_reach_the_exploration(monkeypatch):
         filters=filters,
     )
 
+    received = explore.call_args.kwargs
     assert received["pool_char_budget"] == 12345
     assert received["pool_chunk_chars"] == 2345
     assert received["supplement_limit"] == 7

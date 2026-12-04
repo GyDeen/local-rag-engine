@@ -7,6 +7,7 @@ from rag_engine.engine.rerank.llm_reranker.pipeline import (
     DEFAULT_POOL_CHAR_BUDGET,
     DEFAULT_POOL_CHUNK_CHARS,
     DEFAULT_SUPPLEMENT_LIMIT,
+    MAX_SEARCH_ROUNDS,
 )
 from rag_engine.engine.retrieve.pipeline import RetrievalResult, retrieve_evidence
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
@@ -53,7 +54,7 @@ class RetrievalOptions:
 
     chunk_limit: int = 50
     llm_chunk_limit: int | None = None
-    max_rounds: int = 0
+    max_rounds: int = MAX_SEARCH_ROUNDS
     docs_root: str | Path = DEFAULT_DOCS_ROOT
     evidence_char_budget: int = DEFAULT_EVIDENCE_CHAR_BUDGET
     evidence_min_chunk_chars: int = DEFAULT_EVIDENCE_MIN_CHUNK_CHARS

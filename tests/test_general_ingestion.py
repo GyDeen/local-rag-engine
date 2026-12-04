@@ -125,7 +125,12 @@ def test_provenance_survives_cross_page_section_stitching(tmp_path):
             }
         )
     )
-    chunks = chunk_documents(docs, chunk_size=200, overlap=20, minimum_chunk_size=1)
+    chunks = chunk_documents(
+        docs,
+        max_chunk_tokens=40,
+        overlap_tokens=4,
+        token_counter=lambda value: len(value.split()),
+    )
     attach_provenance(chunks, manifest)
     pool = build_rerank_candidates(chunks, docs)
     stitched = stitch_evidence(pool, pool, file_limit=1, char_budget=2000)
