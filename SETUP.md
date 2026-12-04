@@ -47,7 +47,7 @@ embedding=sentence-transformers/all-MiniLM-L6-v2
 python -m rag_engine.cli.ingest /path/to/documents --output "$corpus"
 python -m rag_engine.cli.index --docs-root "$corpus/documents" \
   --database-path "$corpus/index" --collection my-documents \
-  --embedding-model "$embedding"
+  --embedding-model "$embedding" --max-chunk-tokens 256
 
 RAG_DOCS_ROOT="$corpus/documents" RAG_DATABASE_PATH="$corpus/index" \
 RAG_COLLECTION=my-documents RAG_EMBEDDING_MODEL="$embedding" \
@@ -66,6 +66,14 @@ For cited answers, start Ollama with the configured `OLLAMA_MODEL` and start the
 service with `RAG_RETRIEVAL_ONLY=0`. Send `"generate": false` to `/api/v1/ask` for
 evidence only. `/api/v1/retrieve` accepts the same request and always returns
 evidence only. Set `RAG_RERANKER=none` to use vector ranking.
+
+The selected embedding model's tokenizer sets the chunk budget. When
+`--max-chunk-tokens` is omitted, indexing uses the smaller of 256 and the
+model's `max_seq_length`. A supplied budget must fit the model's limit, including
+special tokens and any default prompt. `--overlap-tokens` defaults to zero.
+Replace `--chunk-size` and `--overlap` with the token flags and remove
+`--minimum-chunk-size` from old indexing commands. Build a fresh collection to
+apply the new chunking settings, then set `RAG_COLLECTION` to that collection.
 
 ## Index and filter document metadata
 

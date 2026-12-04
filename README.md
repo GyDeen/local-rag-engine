@@ -23,13 +23,37 @@ source .venv/bin/activate
 python -m pip install -r requirements/requirements-service.txt
 export PYTHONPATH=src
 
-python -m rag_engine.cli.index
-RAG_RETRIEVAL_ONLY=1 python -m uvicorn rag_engine.serving.app:create_app --factory
+python -m rag_engine.cli.index --collection docs_bge_m3_t256_o0
+RAG_COLLECTION=docs_bge_m3_t256_o0 RAG_RETRIEVAL_ONLY=1 \
+  python -m uvicorn rag_engine.serving.app:create_app --factory
 ```
 
 Open [Swagger UI](http://127.0.0.1:8000/docs) and try `POST /api/v1/ask` with
 `{"question": "What should I check if the demo worker is unavailable?"}`.
 Retrieval-only mode returns the evidence and runs without Ollama.
+
+### Index chunk sizing
+
+Indexing uses a 256-token preferred chunk budget, capped at the selected
+SentenceTransformer model's `max_seq_length`. Set `--max-chunk-tokens` to choose
+another budget within that model limit. `--overlap-tokens` defaults to zero and
+sets how many tokens can repeat when splitting an oversized block. Counts
+include tokenizer special tokens and the model's configured default prompt.
+The tokenizer counts the complete input without truncation, and indexing checks
+each final embedding input against the configured budget. The embedder must
+expose a callable tokenizer and a positive `max_seq_length`.
+
+Markdown paragraphs and fitting code, table, and callout blocks are kept
+together. Oversized blocks split at paragraph, sentence, line, word, or character
+boundaries as needed. The direct `chunk_markdown_file` and `chunk_documents`
+Python helpers still accept `chunk_size`, `overlap`, and `minimum_chunk_size` in
+character mode. For indexing, replace `--chunk-size` and `--overlap` with the
+token flags and remove `--minimum-chunk-size`. Reindex into a fresh collection
+and set `RAG_COLLECTION` to its name when starting the service.
+
+Cross-encoder reranking has a separate budget for the combined query and
+passage. Evidence selection can omit short chunks under the default
+`evidence_min_chunk_chars` value of 200.
 
 - [Service setup](SETUP.md) covers Docker, Ollama, and runtime configuration.
 - [Document ingestion](docs/ingestion.md) explains supported formats and converted files.
