@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from rag_engine.engine.llm.answer_validation import extract_json_object
+from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.engine.rerank.candidate import RerankCandidate
 from rag_engine.engine.rerank.llm_reranker.prompts import SYSTEM_PROMPT
 from rag_engine.exceptions import (
@@ -23,7 +24,7 @@ LLMCaller = Callable[[str, str], str]
 
 @dataclass(slots=True)
 class EvidenceAssessment:
-    """LLM judgement about whether the supplied evidence can answer the question."""
+    """Whether the available evidence can answer the question."""
 
     sufficient: bool
     missing: list[str] = field(default_factory=list)
@@ -33,12 +34,7 @@ class EvidenceAssessment:
 
 @dataclass(slots=True)
 class RerankDecision:
-    """One LLM judgement: the ranking, its assessment and the validated reply.
-
-    ``raw`` is the decision exactly as the LLM produced it. It is kept because
-    the next round replays it as ``previous_decision`` and the exploration trace
-    records it verbatim.
-    """
+    """A ranking and assessment with the raw judgment retained for the trace."""
 
     ranked: list[RerankCandidate]
     assessment: EvidenceAssessment
@@ -56,7 +52,7 @@ def _strings(value: object, name: str) -> list[str]:
     return list(dict.fromkeys(item.strip() for item in value))
 
 
-class LLMReranker:
+class LLMReranker(RerankStrategy):
     """Rank candidates with the LLM and report what evidence is still missing."""
 
     def __init__(
@@ -83,8 +79,7 @@ class LLMReranker:
         query: str,
         candidates: list[RerankCandidate],
     ) -> list[RerankCandidate]:
-        """Return the LLM's ranking of ``candidates`` for ``query``."""
-
+        """Return the ranking from one evidence judgment."""
         return self.judge(query, candidates).ranked
 
     @log_operation("LLM reranking", error_type=RerankingError)

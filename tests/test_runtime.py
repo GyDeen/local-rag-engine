@@ -13,6 +13,10 @@ from unittest.mock import Mock
 import pytest
 
 from rag_engine.engine.rerank.base import RerankStrategy
+from rag_engine.engine.rerank.llm_reranker.strategy import (
+    EvidenceAssessment,
+    RerankDecision,
+)
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions, resources
 
@@ -41,7 +45,8 @@ def runtime_dependencies(tmp_path, monkeypatch):
     ]
     encoder = Mock()
     encoder.encode.return_value.tolist.return_value = [1.0, 0.0]
-    cross_encoder = Mock()
+    cross_encoder = Mock(prompts={}, default_prompt_name=None, max_seq_length=512)
+    cross_encoder.preprocess.return_value = {"input_ids": Mock(shape=(1, 100))}
     cross_encoder.predict.return_value = [0.9]
     encoder_factory = Mock(return_value=encoder)
     cross_encoder_factory = Mock(return_value=cross_encoder)
@@ -180,6 +185,95 @@ def test_optional_strategies_never_load_cross_encoder(
     deps.cross_encoder_factory.assert_not_called()
     deps.encoder_factory.assert_called_once()
     assert caller.call_count == (2 if reranker == "llm" else 0)
+
+
+def test_llm_runtime_follows_up_when_the_initial_evidence_is_insufficient(
+    runtime_dependencies,
+):
+    deps = runtime_dependencies
+    [initial] = deps.database.similarity_search.return_value
+    recovery = replace(initial, chunk_id="manual-2", section="Queue reset")
+    deps.database.similarity_search.side_effect = [[initial], [initial, recovery]]
+
+    def decision(id, *, sufficient, queries):
+        return json.dumps(
+            {
+                "ranked_chunk_ids": [id],
+                "coverage": {
+                    "explanation": [id],
+                    "resolution": [id] if sufficient else [],
+                },
+                "sufficient": sufficient,
+                "missing": [] if sufficient else ["Reset steps"],
+                "search_queries": queries,
+                "operator_questions": [],
+                "reason": "Judged the available evidence",
+            }
+        )
+
+    follow_up = "queue reset procedure"
+    caller = Mock(
+        side_effect=[
+            decision("manual-1", sufficient=False, queries=[follow_up]),
+            decision("manual-2", sufficient=True, queries=[]),
+        ]
+    )
+    runtime = RagRuntime.load(reranker="llm", llm_caller=caller)
+    service = RagService(runtime, RetrievalOptions(docs_root=deps.docs_root))
+
+    result = service.retrieve_question(deps.questions[0])
+
+    assert result.stop_reason == "sufficient"
+    assert [candidate.chunk.chunk_id for candidate in result.evidence] == ["manual-2"]
+    assert result.trace["searches"][0]["query"] == follow_up
+    assert caller.call_count == 2
+    deps.cross_encoder_factory.assert_not_called()
+
+
+def test_llm_runtime_accepts_a_custom_agentic_strategy(runtime_dependencies):
+    deps = runtime_dependencies
+    [initial] = deps.database.similarity_search.return_value
+    recovery = replace(initial, chunk_id="manual-2", section="Queue reset")
+    deps.database.similarity_search.side_effect = [[initial], [initial, recovery]]
+    follow_up = "queue reset procedure"
+
+    def judge(query, candidates, **round_context):
+        found = [
+            candidate
+            for candidate in candidates
+            if candidate.chunk.chunk_id == "manual-2"
+        ]
+        if found:
+            assert round_context["previous_decision"] == {"reason": "Need reset steps"}
+            return RerankDecision(found, EvidenceAssessment(sufficient=True), {})
+        return RerankDecision(
+            candidates,
+            EvidenceAssessment(sufficient=False, search_queries=[follow_up]),
+            {"reason": "Need reset steps"},
+        )
+
+    strategy = SimpleNamespace(
+        file_limit=1,
+        rerank=Mock(side_effect=AssertionError("Exploration must call judge")),
+        judge=Mock(side_effect=judge),
+    )
+    runtime = RagRuntime(
+        embedder=deps.encoder,
+        database=deps.database,
+        reranker="llm",
+        rerank_strategy=strategy,
+        file_limit=strategy.file_limit,
+    )
+    service = RagService(runtime, RetrievalOptions(docs_root=deps.docs_root))
+
+    result = service.retrieve_question(deps.questions[0])
+
+    assert result.stop_reason == "sufficient"
+    assert [candidate.chunk.chunk_id for candidate in result.evidence] == ["manual-2"]
+    assert result.trace["searches"][0]["query"] == follow_up
+    assert strategy.judge.call_count == 2
+    strategy.rerank.assert_not_called()
+    deps.cross_encoder_factory.assert_not_called()
 
 
 def test_missing_index_fails_before_loading_models(runtime_dependencies):

@@ -132,7 +132,8 @@ def test_indexing_embedding_failure_stops_before_database_writes(tmp_path, monke
         "failure-test",
         backends.DatabaseBackend(lambda: database, Mock()),
     )
-    embedder = Mock()
+    embedder = Mock(max_seq_length=64, default_prompt_name=None)
+    embedder.tokenizer.return_value = {"input_ids": [1, 2, 3]}
     cause = RuntimeError("embedding model unavailable")
     embedder.encode.side_effect = cause
     with pytest.raises(IndexingError) as caught:

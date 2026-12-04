@@ -1,4 +1,5 @@
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -6,10 +7,14 @@ from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.engine.rerank.candidate import (
     RerankCandidate,
     build_rerank_candidates,
-    to_stored,
 )
+from rag_engine.engine.rerank.factory import create_rerank_strategy
 from rag_engine.engine.rerank.llm_reranker.search import search_unseen
-from rag_engine.engine.rerank.llm_reranker.strategy import LLMCaller, LLMReranker
+from rag_engine.engine.rerank.llm_reranker.strategy import (
+    EvidenceAssessment,
+    LLMCaller,
+    RerankDecision,
+)
 from rag_engine.engine.vector_store.base import VectorSearch
 from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
 from rag_engine.exceptions import RetrievalError
@@ -43,6 +48,17 @@ DEFAULT_MAX_CANDIDATES = 100
 ChunkSource = Chunk | Mapping[str, Any] | RerankCandidate
 
 
+@dataclass(slots=True)
+class ExplorationResult:
+    """Ranked candidates, full-text stitching pool, and the exploration trace."""
+
+    ranked: list[RerankCandidate]
+    evidence_pool: list[RerankCandidate]
+    assessment: EvidenceAssessment | None
+    stop_reason: str
+    trace: dict[str, Any]
+
+
 def _normalise_query(query: str) -> str:
     """Fold a search query so near-identical repeats compare equal."""
 
@@ -63,19 +79,18 @@ def _reformulation_instruction(attempted: Sequence[str]) -> str:
     )
 
 
-def _load_bounded(
-    chunks: Iterable[ChunkSource],
-    docs_root: str | Path,
+def _bound_candidates(
+    candidates: Iterable[RerankCandidate],
     max_chars: int,
     chunk_chars: int,
 ) -> list[RerankCandidate]:
-    """Materialise candidates and bound how much passage text reaches the LLM."""
+    """Bound how much passage text reaches the LLM."""
 
     loaded: list[RerankCandidate] = []
     used = 0
     ids: set[str] = set()
 
-    for candidate in build_rerank_candidates(chunks, docs_root=docs_root):
+    for candidate in candidates:
         chunk_id = candidate.chunk.chunk_id
         if chunk_id in ids:
             continue
@@ -116,8 +131,8 @@ def explore_evidence(
     docs_root: str | Path = DEFAULT_DOCS_ROOT,
     input_context: dict[str, Any] | None = None,
     filters: SearchFilters | None = None,
-) -> dict[str, Any]:
-    """Return selected stored chunks plus an auditable exploration trace.
+) -> ExplorationResult:
+    """Return ranked candidates and the complete pool for evidence stitching.
 
     ``max_rounds`` counts supplementary search rounds after the initial
     judgement, so by default there is one initial judgement and up to two rounds
@@ -130,6 +145,9 @@ def explore_evidence(
     one chunk, so widening ``initial_chunks`` past the character budget adds
     retrieval work without adding anything the model reads. File count is capped
     separately by ``file_limit``.
+
+    Exploration uses the LLM reranker's existing ``judge`` method for assessments
+    and follow-up queries. An injected strategy supplies that method and its file limit.
     """
     if (
         file_limit < 1
@@ -144,20 +162,19 @@ def explore_evidence(
     if rerank_strategy is None:
         if llm_caller is None:
             raise ValueError("The 'llm' reranker requires an llm_caller or strategy")
-        rerank_strategy = LLMReranker(llm_caller, file_limit=file_limit)
-    elif not isinstance(rerank_strategy, LLMReranker):
-        raise TypeError("LLM exploration requires an LLMReranker")
-    elif rerank_strategy.file_limit != file_limit:
+        rerank_strategy = create_rerank_strategy(
+            "llm", llm_caller=llm_caller, file_limit=file_limit
+        )
+    elif getattr(rerank_strategy, "file_limit") != file_limit:
         raise ValueError("file_limit must match the configured LLM reranker")
-    pool = _load_bounded(initial_chunks, docs_root, pool_char_budget, pool_chunk_chars)
+    judge: Callable[..., RerankDecision] = getattr(rerank_strategy, "judge")
+    evidence_pool = build_rerank_candidates(initial_chunks, docs_root=docs_root)
+    pool = _bound_candidates(evidence_pool, pool_char_budget, pool_chunk_chars)
     seen = {candidate.chunk.chunk_id for candidate in pool}
     attempted: set[str] = set()
     history: list[dict[str, Any]] = []
     judgments: list[dict[str, Any]] = []
     selected: list[RerankCandidate] = []
-    # Chunks the supplementary searches surfaced. They entered the pool shown to
-    # the model, so callers can stitch their sections from full text.
-    discovered: list[Chunk] = []
     decision: dict[str, Any] = {
         "sufficient": False,
         "missing": ["No candidate evidence"],
@@ -165,23 +182,18 @@ def explore_evidence(
         "coverage": {},
         "ranked_chunk_ids": [],
     }
-    assessment = None
-    stop_reason = "no_candidates"
+    trace: dict[str, Any] = {
+        "decision": decision,
+        "searches": history,
+        "judgments": judgments,
+    }
 
     if not pool:
-        return {
-            "chunks": [],
-            "discovered": [],
-            "sufficient": False,
-            "stop_reason": stop_reason,
-            "decision": decision,
-            "assessment": None,
-            "searches": [],
-            "judgments": [],
-        }
+        return ExplorationResult([], evidence_pool, None, "no_candidates", trace)
 
+    stop_reason = "round_budget"
     for round_index in range(max_rounds + 1):
-        outcome = rerank_strategy.judge(
+        outcome = judge(
             query,
             pool,
             input_context=input_context,
@@ -199,11 +211,10 @@ def explore_evidence(
                 "validation_errors": outcome.validation_errors,
             }
         )
-        if decision["sufficient"]:
+        if assessment.sufficient:
             stop_reason = "sufficient"
             break
         if round_index == max_rounds:
-            stop_reason = "round_budget"
             break
 
         # Only search with queries that have not been tried before.
@@ -215,7 +226,7 @@ def explore_evidence(
         if not queries:
             # Every proposed query was already searched, so ask once for a
             # reformulation rather than ending the exploration on a repeat.
-            outcome = rerank_strategy.judge(
+            outcome = judge(
                 query,
                 pool,
                 input_context=input_context,
@@ -235,7 +246,7 @@ def explore_evidence(
                     "validation_errors": outcome.validation_errors,
                 }
             )
-            if decision["sufficient"]:
+            if assessment.sufficient:
                 stop_reason = "sufficient"
                 break
             queries = [
@@ -275,25 +286,22 @@ def explore_evidence(
         # Reserve half the passage budget for discoveries; retain selected
         # evidence ahead of unselected old candidates in the remaining half.
         if fresh:
-            new_pool = _load_bounded(
-                fresh, docs_root, pool_char_budget // 2, pool_chunk_chars
+            fresh_candidates = build_rerank_candidates(fresh, docs_root=docs_root)
+            new_pool = _bound_candidates(
+                fresh_candidates, pool_char_budget // 2, pool_chunk_chars
             )
-            discovered.extend(candidate.chunk for candidate in new_pool)
+            new_ids = {candidate.chunk.chunk_id for candidate in new_pool}
+            # Keep the full text of admitted discoveries for section stitching.
+            evidence_pool.extend(
+                candidate
+                for candidate in fresh_candidates
+                if candidate.chunk.chunk_id in new_ids
+            )
             remaining = pool_char_budget - sum(len(c.text) for c in new_pool)
-            retained = _load_bounded(
-                selected + pool, docs_root, remaining, pool_chunk_chars
-            )
+            retained = _bound_candidates(selected + pool, remaining, pool_chunk_chars)
             pool = retained + new_pool
-            seen.update(candidate.chunk.chunk_id for candidate in pool)
+            seen.update(new_ids)
         # Even an empty search is shown once so the LLM can reformulate its query.
 
-    return {
-        "chunks": [to_stored(candidate) for candidate in selected],
-        "discovered": discovered,
-        "sufficient": decision["sufficient"],
-        "stop_reason": stop_reason,
-        "decision": decision,
-        "assessment": assessment,
-        "searches": history,
-        "judgments": judgments,
-    }
+    trace["decision"] = decision
+    return ExplorationResult(selected, evidence_pool, assessment, stop_reason, trace)

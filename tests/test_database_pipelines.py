@@ -22,7 +22,7 @@ from rag_engine.engine.vector_store.backends import (
 from rag_engine.engine.vector_store.Chroma_API import create_chroma_database
 from rag_engine.engine.vector_store.create_database import create_database
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
-from rag_engine.settings import DEFAULT_COLLECTION_NAME
+from rag_engine.settings import DEFAULT_COLLECTION_NAME, DEFAULT_CROSS_ENCODER_MODEL
 
 
 class FakeEmbedder:
@@ -30,12 +30,20 @@ class FakeEmbedder:
 
     def __init__(self):
         self.calls = []
+        self.max_seq_length = 64
+        self.tokenizer = FakeTokenizer()
 
     def encode(self, texts, normalize_embeddings=True):
         self.calls.append(texts)
         if isinstance(texts, str):
             return np.array([1.0, 0.0, 0.0])
         return np.array([[1.0, 0.0, 0.0] for _ in texts])
+
+
+class FakeTokenizer:
+    def __call__(self, text, add_special_tokens=True, truncation=False):
+        count = len(text.split()) + (2 if add_special_tokens else 0)
+        return {"input_ids": list(range(count))}
 
 
 @pytest.fixture
@@ -84,6 +92,7 @@ def test_build_once_then_retrieve_without_sources_or_document_embedding(
         assert evidence.all_chunk_ids() == ("manual.md#0",)
         assert evidence.chunk.source_path == ["manual.md"]
         assert evidence.text == embedder.calls[0][0]
+        assert evidence.chunk.token_count == len(evidence.text.split()) + 2
     assert embedder.calls[1:] == ["Worker fault", "Worker fault"]
     after = collection.get(include=["metadatas", "embeddings"])
     assert before["ids"] == after["ids"]
@@ -125,34 +134,154 @@ def test_build_rejects_existing_collection_and_allows_new_configuration(
             embedder,
             source_docs,
             database_path=path,
-            chunk_size=30,
-            overlap=5,
-            minimum_chunk_size=1,
+            max_chunk_tokens=10,
+            overlap_tokens=2,
         )
     assert len(embedder.calls) == 1
     new_count = create_database(
         embedder,
         source_docs,
         database_path=path,
-        collection_name="experiment_c30_o5",
-        chunk_size=30,
-        overlap=5,
-        minimum_chunk_size=1,
+        collection_name="experiment_t10_o2",
+        max_chunk_tokens=10,
+        overlap_tokens=2,
     )
     client = chromadb.PersistentClient(path=str(path))
     assert client.get_collection(DEFAULT_COLLECTION_NAME).count() == original_count
-    assert client.get_collection("experiment_c30_o5").count() == new_count
+    assert client.get_collection("experiment_t10_o2").count() == new_count
     assert new_count > original_count
 
 
-@pytest.mark.parametrize("chunk_size,overlap", [(0, 0), (100, -1), (10, 10)])
+@pytest.mark.parametrize(
+    "max_chunk_tokens,overlap_tokens",
+    [(0, 0), (10, -1), (10, 10), (65, 0), (True, 0), (10, False), (10.0, 0)],
+)
 def test_invalid_configuration_does_not_create_database(
-    tmp_path, source_docs, chunk_size, overlap
+    tmp_path, source_docs, max_chunk_tokens, overlap_tokens
 ):
     path = tmp_path / "index"
     with pytest.raises(ValueError):
         create_database(
-            FakeEmbedder(), source_docs, chunk_size, overlap, database_path=path
+            FakeEmbedder(),
+            source_docs,
+            database_path=path,
+            max_chunk_tokens=max_chunk_tokens,
+            overlap_tokens=overlap_tokens,
+        )
+    assert not path.exists()
+
+
+def test_index_defaults_to_model_limit_and_counts_prompt_and_special_tokens(
+    tmp_path, source_docs
+):
+    embedder = FakeEmbedder()
+    embedder.max_seq_length = 8
+    embedder.default_prompt_name = "passage"
+    embedder.prompts = {"passage": "Search passage: "}
+    tokenizer = embedder.tokenizer
+    embedder.tokenizer = Mock(wraps=tokenizer)
+
+    count = create_database(embedder, source_docs, database_path=tmp_path / "index")
+
+    assert count > 1
+    for call in embedder.tokenizer.call_args_list:
+        assert call.args[0].startswith("Search passage: ")
+        assert call.kwargs == {"add_special_tokens": True, "truncation": False}
+    for batch in embedder.calls:
+        for text in batch:
+            input_ids = tokenizer(f"Search passage: {text}")["input_ids"]
+            assert len(input_ids) <= embedder.max_seq_length
+    database = open_database(database_path=tmp_path / "index")
+    for index, text in enumerate(embedder.calls[0]):
+        chunk = database.get_chunk_by_id(f"manual.md#{index}")
+        assert chunk.token_count == len(
+            tokenizer(f"Search passage: {text}")["input_ids"]
+        )
+
+
+def test_index_respects_both_model_windows(tmp_path, source_docs, monkeypatch):
+    def count_passage(query, passage, add_special_tokens, truncation):
+        assert query == "" and add_special_tokens and not truncation
+        count = sum(
+            len(word) if word == "Maintenance." else 1 for word in passage.split()
+        )
+        return {"input_ids": list(range(count + 1))}
+
+    tokenizer = Mock(side_effect=count_passage, model_max_length=20)
+    load_tokenizer = Mock(return_value=tokenizer)
+    load_config = Mock(return_value=Mock(max_position_embeddings=13))
+    monkeypatch.setattr("transformers.AutoTokenizer.from_pretrained", load_tokenizer)
+    monkeypatch.setattr("transformers.AutoConfig.from_pretrained", load_config)
+    (source_docs / "manual.md").write_text(
+        "# Worker\n\nMaintenance.\n\nReset the worker.\n", encoding="utf-8"
+    )
+    path = tmp_path / "index"
+    with pytest.raises(ValueError, match="model input limit"):
+        create_database(
+            FakeEmbedder(),
+            source_docs,
+            max_chunk_tokens=14,
+            cross_encoder_model="model/cross-encoder",
+            database_path=path,
+        )
+    assert not path.exists()
+
+    count = create_database(
+        FakeEmbedder(),
+        source_docs,
+        cross_encoder_model="model/cross-encoder",
+        database_path=path,
+    )
+
+    database = open_database(database_path=path)
+    chunks = [database.get_chunk_by_id(f"manual.md#{index}") for index in range(count)]
+    assert [(chunk.text, chunk.token_count) for chunk in chunks] == [
+        ("# Worker", 4),
+        ("Maintenance.", 13),
+        ("Reset the worker.", 5),
+    ]
+    assert load_tokenizer.call_args.args == ("model/cross-encoder",)
+    assert load_config.call_args.args == ("model/cross-encoder",)
+
+
+def test_index_can_read_chunks_written_before_token_counts(tmp_path, source_docs):
+    path = tmp_path / "index"
+    create_database(FakeEmbedder(), source_docs, database_path=path)
+    collection = chromadb.PersistentClient(path=str(path)).get_collection(
+        DEFAULT_COLLECTION_NAME, embedding_function=None
+    )
+    record = collection.get(ids=["manual.md#0"], include=["documents", "embeddings"])
+    stored = json.loads(record["documents"][0])
+    del stored["token_count"]
+    collection.update(
+        ids=record["ids"],
+        embeddings=record["embeddings"],
+        documents=[json.dumps(stored)],
+    )
+
+    database = open_database(database_path=path)
+    assert database.get_chunk_by_id("manual.md#0").token_count is None
+
+
+def test_missing_embedder_prompt_does_not_create_database(tmp_path, source_docs):
+    embedder = FakeEmbedder()
+    embedder.default_prompt_name = "passage"
+    path = tmp_path / "index"
+    with pytest.raises(ValueError, match="default_prompt_name"):
+        create_database(embedder, source_docs, database_path=path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "legacy_option", ["chunk_size", "overlap", "minimum_chunk_size"]
+)
+def test_legacy_builder_options_do_not_create_database(
+    tmp_path, source_docs, legacy_option
+):
+    path = tmp_path / "index"
+    with pytest.raises(ValueError, match="Character-based indexing options"):
+        create_database(
+            FakeEmbedder(), source_docs, database_path=path, **{legacy_option: 10}
         )
     assert not path.exists()
 
@@ -222,12 +351,17 @@ def FakeEmbedderFactory(model):
 
 def test_index_cli_passes_build_configuration(tmp_path, monkeypatch, capsys):
     builder = Mock(return_value=12)
+    embedder = FakeEmbedder()
+    load_embedder = Mock(return_value=embedder)
     monkeypatch.setattr(index_cli, "create_database", builder)
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers",
-        Mock(SentenceTransformer=FakeEmbedderFactory),
+        Mock(SentenceTransformer=load_embedder),
     )
+    monkeypatch.setenv("RAG_EMBEDDING_MODEL", "model/embedder")
+    monkeypatch.setenv("RAG_RERANKER", "cross_encoder")
+    monkeypatch.setenv("RAG_CROSS_ENCODER_MODEL", "model/cross-encoder")
     assert (
         index_cli.main(
             [
@@ -235,18 +369,73 @@ def test_index_cli_passes_build_configuration(tmp_path, monkeypatch, capsys):
                 str(tmp_path),
                 "--collection",
                 "experiment",
-                "--chunk-size",
+                "--max-chunk-tokens",
                 "500",
-                "--overlap",
+                "--overlap-tokens",
                 "50",
             ]
         )
         == 0
     )
     assert builder.call_args.kwargs["docs_root"] == tmp_path
-    assert builder.call_args.kwargs["chunk_size"] == 500
-    assert builder.call_args.kwargs["overlap"] == 50
+    assert builder.call_args.kwargs["max_chunk_tokens"] == 500
+    assert builder.call_args.kwargs["overlap_tokens"] == 50
+    assert builder.call_args.kwargs["embedder"] is embedder
+    assert builder.call_args.kwargs["cross_encoder_model"] == "model/cross-encoder"
+    load_embedder.assert_called_once_with("model/embedder")
     assert json.loads(capsys.readouterr().out)["indexed_chunks"] == 12
+
+
+@pytest.mark.parametrize("reranker", ["none", "llm"])
+def test_index_cli_skips_the_ce_tokenizer_when_ce_is_disabled(monkeypatch, reranker):
+    builder = Mock(return_value=1)
+    monkeypatch.setattr(index_cli, "create_database", builder)
+    monkeypatch.setitem(
+        sys.modules,
+        "sentence_transformers",
+        Mock(SentenceTransformer=FakeEmbedderFactory),
+    )
+    monkeypatch.setitem(sys.modules, "transformers", None)
+    monkeypatch.setenv("RAG_RERANKER", "cross_encoder")
+
+    assert index_cli.main(["--reranker", reranker]) == 0
+
+    assert builder.call_args.kwargs["cross_encoder_model"] is None
+
+
+def test_index_and_retrieve_resolve_the_same_models(monkeypatch):
+    monkeypatch.delenv("RAG_RERANKER", raising=False)
+    monkeypatch.delenv("RAG_CROSS_ENCODER_MODEL", raising=False)
+    defaults = index_cli._parse_arguments([])
+    assert defaults.reranker == "cross_encoder"
+    assert defaults.cross_encoder_model == DEFAULT_CROSS_ENCODER_MODEL
+
+    monkeypatch.setenv("RAG_EMBEDDING_MODEL", "model/embedder")
+    monkeypatch.setenv("RAG_CROSS_ENCODER_MODEL", "model/from-env")
+    flags = ["--cross-encoder-model", "model/from-cli"]
+    index_args = index_cli._parse_arguments(flags)
+    retrieve_args = cli._parse_arguments(["What next?", *flags])
+    assert (
+        index_args.embedding_model == retrieve_args.embedding_model == "model/embedder"
+    )
+    assert (
+        index_args.cross_encoder_model
+        == retrieve_args.cross_encoder_model
+        == "model/from-cli"
+    )
+
+
+def test_index_cli_lets_builder_resolve_default_model_budget():
+    assert index_cli._parse_arguments([]).max_chunk_tokens is None
+
+
+@pytest.mark.parametrize(
+    "old_flag", ["--chunk-size", "--overlap", "--minimum-chunk-size"]
+)
+def test_index_cli_rejects_character_sizing_flags(old_flag):
+    with pytest.raises(SystemExit) as error:
+        index_cli._parse_arguments([old_flag, "10"])
+    assert error.value.code == 2
 
 
 def test_retrieval_import_does_not_load_creation_or_chroma():

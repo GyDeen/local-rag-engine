@@ -776,12 +776,43 @@ def test_default_app_loads_one_runtime_and_preloads_generation(
     monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
     monkeypatch.setenv("OLLAMA_MODEL", "test-model")
     monkeypatch.setenv("OLLAMA_HOST", "http://model-server:11434")
+    monkeypatch.setenv("RAG_CROSS_ENCODER_MODEL", "model/cross-encoder")
     with TestClient(create_app()) as client:
         assert client.get("/health/ready").status_code == 200
-        loader.assert_called_once_with()
+        loader.assert_called_once_with(cross_encoder_model="model/cross-encoder")
         preload.assert_called_once_with(
             model="test-model", host="http://model-server:11434"
         )
+
+
+def test_retrieval_only_app_loads_ollama_for_agentic_reranking(
+    runtime_service, monkeypatch
+):
+    runtime, _options = runtime_service
+    loader = Mock(return_value=runtime)
+    caller = Mock()
+    reranker_factory = Mock(return_value=caller)
+    preload = Mock()
+    monkeypatch.setattr(backend_module.RagRuntime, "load", loader)
+    monkeypatch.setattr(backend_module, "make_ollama_reranker", reranker_factory)
+    monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
+    monkeypatch.setenv("RAG_RETRIEVAL_ONLY", "1")
+    monkeypatch.setenv("RAG_RERANKER", "llm")
+    monkeypatch.setenv("RAG_CROSS_ENCODER_MODEL", "unused-cross-encoder")
+    monkeypatch.setenv("OLLAMA_MODEL", "test-model")
+    monkeypatch.setenv("OLLAMA_HOST", "http://model-server:11434")
+
+    with TestClient(create_app()) as client:
+        assert client.get("/health/ready").status_code == 200
+        assert client.app.state.backend._generation is None
+
+    loader.assert_called_once_with(reranker="llm", llm_caller=caller)
+    reranker_factory.assert_called_once_with(
+        model="test-model", host="http://model-server:11434"
+    )
+    preload.assert_called_once_with(
+        model="test-model", host="http://model-server:11434"
+    )
 
 
 def test_preload_failure_prevents_startup(runtime_service, monkeypatch):

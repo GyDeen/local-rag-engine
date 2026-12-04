@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from rag_engine.cli.errors import run_cli
+from rag_engine.cli.model_arguments import add_model_arguments
 from rag_engine.engine.llm.generation import build_ollama_final_answer, generate_answer
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, OLLAMA_MODEL, call_ollama_llm
 from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
@@ -29,14 +30,11 @@ from rag_engine.engine.vector_store.backends import open_database
 from rag_engine.logging_config import configure_logging
 from rag_engine.settings import (
     DEFAULT_COLLECTION_NAME,
-    DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_DATABASE_BACKEND,
     DEFAULT_DATABASE_PATH,
     DEFAULT_DOCS_ROOT,
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_FILE_LIMIT,
     PROJECT_ROOT,
-    RERANKERS,
 )
 
 DEFAULT_ANSWER_CACHE_DIR = PROJECT_ROOT / "data/answer_cache"
@@ -158,26 +156,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_COLLECTION_NAME,
         help="Vector collection or index name.",
     )
-    parser.add_argument(
-        "--embedding-model",
-        default=DEFAULT_EMBEDDING_MODEL,
-        help="Sentence Transformers model used when the collection was indexed.",
-    )
-    parser.add_argument(
-        "--reranker",
-        choices=RERANKERS,
-        default="cross_encoder",
-        help=(
-            "Evidence ranking strategy (default: cross_encoder, a local "
-            "single-pass ranker). 'llm' selects the slower sufficiency-gated "
-            "exploration loop; 'none' disables reranking and keeps vector order."
-        ),
-    )
-    parser.add_argument(
-        "--cross-encoder-model",
-        default=DEFAULT_CROSS_ENCODER_MODEL,
-        help="Cross-encoder used by --reranker cross_encoder.",
-    )
+    add_model_arguments(parser)
     parser.add_argument(
         "--model",
         default=OLLAMA_MODEL,

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +11,8 @@ from rag_engine.settings import DEFAULT_DOCS_ROOT
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
+
+    from .data_chunking import TokenCounter
 
 from .base import VectorDatabaseAdapter
 from .database_metadata_model import Chunk
@@ -45,6 +49,9 @@ def embed_and_store_chunks(
     database: VectorDatabaseAdapter,
     docs_root: str | Path = DEFAULT_DOCS_ROOT,
     batch_size: int = 128,
+    *,
+    token_counter: TokenCounter,
+    max_chunk_tokens: int,
 ) -> None:
     """Embed and store source chunks in bounded batches during database creation."""
     if batch_size < 1:
@@ -54,7 +61,12 @@ def embed_and_store_chunks(
             "Index batch started offset=%s total_chunks=%s", start, len(chunks)
         )
         _embed_and_store_batch(
-            chunks[start : start + batch_size], embedder, database, Path(docs_root)
+            chunks[start : start + batch_size],
+            embedder,
+            database,
+            Path(docs_root),
+            token_counter,
+            max_chunk_tokens,
         )
         logger.info(
             "Index progress stored_chunks=%s total_chunks=%s",
@@ -68,6 +80,8 @@ def _embed_and_store_batch(
     embedder: "SentenceTransformer",
     database: VectorDatabaseAdapter,
     docs_root: Path,
+    token_counter: TokenCounter,
+    max_chunk_tokens: int,
 ) -> None:
     texts = [
         (
@@ -82,6 +96,14 @@ def _embed_and_store_batch(
         )
         for chunk in chunks
     ]
+
+    for chunk, text in zip(chunks, texts, strict=True):
+        token_count = token_counter(text)
+        if token_count > max_chunk_tokens:
+            raise ValueError(
+                f"Chunk {chunk.chunk_id} has {token_count} model input tokens; "
+                f"the configured maximum is {max_chunk_tokens}"
+            )
 
     embeddings = embedder.encode(texts, normalize_embeddings=True)
 

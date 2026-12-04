@@ -30,6 +30,7 @@ class Chunk:
     end_offset: int
     metadata: dict[str, MetadataValue]
     text: str | None = None
+    token_count: int | None = None
 
 
 @dataclass(slots=True, frozen=True)

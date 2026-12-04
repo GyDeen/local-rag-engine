@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
-    from rag_engine.engine.rerank.llm_reranker.strategy import EvidenceAssessment
+    from rag_engine.engine.rerank.llm_reranker.strategy import (
+        EvidenceAssessment,
+        LLMCaller,
+    )
 
 from rag_engine.engine.parse_input.input_processing import (
     PreparedQuery,
@@ -22,6 +25,8 @@ from rag_engine.engine.rerank.llm_reranker.pipeline import (
     DEFAULT_POOL_CHAR_BUDGET,
     DEFAULT_POOL_CHUNK_CHARS,
     DEFAULT_SUPPLEMENT_LIMIT,
+    MAX_SEARCH_ROUNDS,
+    explore_evidence,
 )
 from rag_engine.engine.rerank.selection import stitch_evidence
 from rag_engine.engine.vector_store.base import VectorSearch
@@ -133,8 +138,8 @@ def retrieve_evidence(
     file_limit: int = DEFAULT_FILE_LIMIT,
     cross_encoder_model: str = DEFAULT_CROSS_ENCODER_MODEL,
     rerank_strategy: RerankStrategy | None = None,
-    llm_caller=None,
-    max_rounds: int = 0,
+    llm_caller: LLMCaller | None = None,
+    max_rounds: int = MAX_SEARCH_ROUNDS,
     input_context: Mapping[str, Any] | None = None,
     docs_root: str | Path = DEFAULT_DOCS_ROOT,
     evidence_char_budget: int = DEFAULT_EVIDENCE_CHAR_BUDGET,
@@ -179,8 +184,8 @@ def retrieve_evidence(
     pool is capped by characters before the count matters. When it is None the
     LLM reranker uses ``chunk_limit`` like every other strategy.
 
-    Supplied strategies are trusted here; ``RagRuntime`` validates their shared
-    interface at startup. Standalone calls without a strategy use the shared factory.
+    The factory selects a strategy for the requested mode. If callers inject a
+    strategy, it must implement the interface for that mode.
     """
     validate_evidence_rank_limit(evidence_rank_limit)
     if file_limit < 1:
@@ -210,32 +215,10 @@ def retrieve_evidence(
         database=database,
         chunk_limit=candidate_limit,
     )
-    pool = build_rerank_candidates(chunks, docs_root=docs_root)
-
-    def evidence_from(
-        ranked: list[RerankCandidate],
-        evidence_pool: list[RerankCandidate] | None = None,
-    ) -> list[RerankCandidate]:
-        return stitch_evidence(
-            ranked,
-            pool if evidence_pool is None else evidence_pool,
-            file_limit=file_limit,
-            char_budget=evidence_char_budget,
-            min_chunk_chars=evidence_min_chunk_chars,
-            evidence_rank_limit=evidence_rank_limit,
-        )
-
-    if reranker == "none":
-        # Vector order is the ranking here, so no model is loaded at all.
-        return RetrievalResult(
-            evidence=evidence_from(pool),
-            strategy="none",
-            stop_reason="strategy_selected",
-        )
-
+    stop_reason = "strategy_selected"
+    assessment = None
+    trace: dict[str, Any] = {}
     if reranker == "llm":
-        from rag_engine.engine.rerank.llm_reranker.pipeline import explore_evidence
-
         exploration = explore_evidence(
             query=prepared.query_text,
             initial_chunks=chunks,
@@ -252,30 +235,30 @@ def retrieve_evidence(
             input_context=dict(input_context) if input_context else None,
             filters=prepared.metadata_filter,
         )
-        # The model selects chunks its own searches discovered, which the initial
-        # pool never held. Stitching from what the exploration gathered keeps
-        # those sections completable, and full text keeps their offsets honest.
-        gathered = build_rerank_candidates(
-            list(chunks) + list(exploration["discovered"]), docs_root=docs_root
-        )
-        return RetrievalResult(
-            evidence=evidence_from(
-                build_rerank_candidates(exploration["chunks"], docs_root=docs_root),
-                gathered,
-            ),
-            strategy="llm",
-            stop_reason=exploration["stop_reason"],
-            assessment=exploration["assessment"],
-            trace={
-                "decision": exploration["decision"],
-                "searches": exploration["searches"],
-                "judgments": exploration["judgments"],
-            },
+        ranked = exploration.ranked
+        pool = exploration.evidence_pool
+        assessment = exploration.assessment
+        stop_reason = exploration.stop_reason
+        trace = exploration.trace
+    else:
+        pool = build_rerank_candidates(chunks, docs_root=docs_root)
+        ranked = (
+            pool
+            if reranker == "none"
+            else rerank_strategy.rerank(prepared.query_text, pool)
         )
 
-    ranked = rerank_strategy.rerank(prepared.query_text, pool)
     return RetrievalResult(
-        evidence=evidence_from(ranked),
+        evidence=stitch_evidence(
+            ranked,
+            pool,
+            file_limit=file_limit,
+            char_budget=evidence_char_budget,
+            min_chunk_chars=evidence_min_chunk_chars,
+            evidence_rank_limit=evidence_rank_limit,
+        ),
         strategy=reranker,
-        stop_reason="strategy_selected",
+        stop_reason=stop_reason,
+        assessment=assessment,
+        trace=trace,
     )
