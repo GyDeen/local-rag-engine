@@ -14,7 +14,8 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements/requirements-dev.txt
 ```
 
-Start Ollama separately if it is not already running, then prepare its model:
+Start Ollama separately if it is not already running, then prepare its model.
+For an evidence-only quick start, see [Retrieval-only service](#retrieval-only-service).
 
 ```bash
 ollama serve
@@ -65,15 +66,23 @@ curl -X POST http://127.0.0.1:8000/api/v1/ask \
 For cited answers, start Ollama with the configured `OLLAMA_MODEL` and start the
 service with `RAG_RETRIEVAL_ONLY=0`. Send `"generate": false` to `/api/v1/ask` for
 evidence only. `/api/v1/retrieve` accepts the same request and always returns
-evidence only. Set `RAG_RERANKER=none` to use vector ranking.
+evidence only. Set `RAG_RERANKER=none` to use vector ranking or
+`RAG_RERANKER=llm` for agentic reranking. Agentic reranking uses the configured
+Ollama model to rank evidence and propose follow-up searches if needed. It
+requires Ollama even in retrieval-only mode.
 
-The selected embedding model's tokenizer sets the chunk budget. When
-`--max-chunk-tokens` is omitted, indexing uses the smaller of 256 and the
-model's `max_seq_length`. A supplied budget must fit the model's limit, including
-special tokens and any default prompt. `--overlap-tokens` defaults to zero.
-Replace `--chunk-size` and `--overlap` with the token flags and remove
-`--minimum-chunk-size` from old indexing commands. Build a fresh collection to
-apply the new chunking settings, then set `RAG_COLLECTION` to that collection.
+## Chunk sizing
+
+Indexing defaults to 512 tokens per chunk, capped by the embedder and the
+configured cross-encoder. Set `--max-chunk-tokens` within that limit.
+`--overlap-tokens` defaults to zero and sets the overlap when splitting oversized
+blocks. Use `--reranker none` to use only the embedder's token budget.
+
+Build a fresh collection to apply chunking changes and set `RAG_COLLECTION`
+to the new collection. Older collections can still be read. Rebuild to add
+token counts to chunks indexed before that field was introduced. Replace older
+`--chunk-size` and `--overlap` options with the token flags and drop
+`--minimum-chunk-size`.
 
 ## Index and filter document metadata
 
@@ -153,17 +162,36 @@ PYTHONPATH=src python -m rag_engine.cli.retrieve "How do I restart the demo work
 PYTHONPATH=src python -m rag_engine.cli.answer "How do I restart the demo worker?"
 ```
 
-Use `--help` on a command for options.
+Use `--help` on a command for options. The index, retrieve, and answer commands
+accept `--embedding-model`, `--reranker`, and `--cross-encoder-model` to override
+their corresponding `RAG_*` environment settings.
 
 ## Retrieval-only service
 
+Activate the Python 3.14 environment and install the service dependencies if
+needed. Build a fresh collection from the bundled example documents and start
+the service.
+
 ```bash
-RAG_RETRIEVAL_ONLY=1 PYTHONPATH=src python -m uvicorn rag_engine.serving.app:create_app --factory --host 127.0.0.1 --port 8000
-curl -X POST http://localhost:8000/api/v1/retrieve -H 'Content-Type: application/json' -d '{"question":"What should I check when the demo worker stops responding?"}'
+python -m pip install -r requirements/requirements-service.txt
+export PYTHONPATH=src
+python -m rag_engine.cli.index --collection demo-docs
+RAG_COLLECTION=demo-docs RAG_RETRIEVAL_ONLY=1 \
+  python -m uvicorn rag_engine.serving.app:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-This mode skips Ollama startup and answer generation. `/api/v1/ask` and
-`/api/v1/resolve` return their evidence with `answer` and `status` set to `null`.
+Open [Swagger UI](http://127.0.0.1:8000/docs) or query the service from another
+terminal.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/retrieve \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"What should I check if the demo worker is unavailable?"}'
+```
+
+This mode skips answer generation. `/api/v1/ask` and `/api/v1/resolve` return
+evidence with `answer` and `status` set to `null`. Vector and cross-encoder
+ranking can run without Ollama. Agentic LLM reranking still uses Ollama.
 
 ## Logging and errors
 
@@ -213,5 +241,7 @@ collection, and embedding model consistent with the build. Indexing and CLI
 commands support path and collection options. The HTTP runtime reads shared
 defaults from `settings.py`. Set `RAG_DATABASE_PATH`, `RAG_COLLECTION`, and
 `RAG_EMBEDDING_MODEL` to serve a different index. Use `RAG_DOCS_ROOT` for the
-indexed document directory and `RAG_RERANKER` to choose `none` or `cross_encoder`.
-With Compose, paths refer to files inside the container.
+indexed document directory, `RAG_RERANKER` to choose `none`, `cross_encoder`, or `llm`,
+and `RAG_CROSS_ENCODER_MODEL` to select the cross-encoder. Share the same model
+environment variables when building the index and starting the service. With
+Compose, paths refer to files inside the container.

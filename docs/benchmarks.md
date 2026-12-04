@@ -47,17 +47,20 @@ embedding=sentence-transformers/all-MiniLM-L6-v2
 python -m rag_engine.cli.ingest "$raw/documents" \
   --output "$dataset" --sources "$raw/sources.json"
 python -m rag_engine.cli.index --docs-root "$dataset/documents" \
-  --database-path "$dataset/index" --collection benchmark --embedding-model "$embedding"
+  --database-path "$dataset/index" --collection benchmark \
+  --embedding-model "$embedding" --reranker none
 
 # Evaluate that same application interface over labelled questions:
 python -m rag_eval.benchmarks.run "$dataset" --cases "$raw/cases.jsonl" \
-  --embedding-model "$embedding" \
+  --embedding-model "$embedding" --reranker none \
   --output output/linuxcnc/retrieval/linuxcnc-application.json
 ```
 
 For interactive questions, [serve the index with FastAPI](../SETUP.md#serve-your-own-documents)
 and set `RAG_RERANKER=none` to match the benchmark's default vector ranking.
-The evaluator accepts `--reranker`, `--chunk-limit`, `--file-limit`,
+Pass `--reranker cross_encoder --cross-encoder-model MODEL_OR_PATH` to both
+indexing and evaluation to include the selected reranker's tokenizer at build
+time. The evaluator also accepts `--chunk-limit`, `--file-limit`,
 `--char-budget`, and `--evidence-rank-limit` for experiments. Use `--model qwen3:4b`
 to evaluate generation through Ollama. The default evaluates retrieval only.
 `--limit 40 --seed 42` selects a reproducible sample
