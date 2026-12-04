@@ -7,10 +7,9 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from rag_engine.cli.errors import run_cli
+from rag_engine.cli.model_arguments import add_model_arguments
 from rag_engine.engine.vector_store.create_database import create_database
-from rag_engine.engine.vector_store.data_chunking import (
-    DEFAULT_MAX_CHUNK_TOKENS,
-)
+from rag_engine.engine.vector_store.data_chunking import DEFAULT_MAX_CHUNK_TOKENS
 from rag_engine.engine.vector_store.database_metadata_model import MetadataKey
 from rag_engine.engine.vector_store.metadata_extraction import MetadataFieldRule
 from rag_engine.logging_config import configure_logging
@@ -19,7 +18,6 @@ from rag_engine.settings import (
     DEFAULT_DATABASE_BACKEND,
     DEFAULT_DATABASE_PATH,
     DEFAULT_DOCS_ROOT,
-    DEFAULT_EMBEDDING_MODEL,
 )
 
 
@@ -32,7 +30,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--database-backend", default=DEFAULT_DATABASE_BACKEND)
     parser.add_argument("--database-path", type=Path, default=DEFAULT_DATABASE_PATH)
     parser.add_argument("--collection", default=DEFAULT_COLLECTION_NAME)
-    parser.add_argument("--embedding-model", default=DEFAULT_EMBEDDING_MODEL)
+    add_model_arguments(parser)
     parser.add_argument(
         "--manifest", type=Path, help="Original-source provenance manifest"
     )
@@ -40,7 +38,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-chunk-tokens",
         type=int,
         help=(
-            "Maximum complete embedder input tokens per chunk. Defaults to "
+            "Maximum input tokens per chunk across configured tokenizers. Defaults to "
             f"{DEFAULT_MAX_CHUNK_TOKENS} or the model's limit, whichever is lower."
         ),
     )
@@ -48,7 +46,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--overlap-tokens",
         type=int,
         default=0,
-        help="Maximum embedder input tokens repeated when splitting oversized blocks.",
+        help="Maximum input tokens repeated when splitting oversized blocks.",
     )
     parser.add_argument(
         "--metadata",
@@ -86,11 +84,27 @@ def main(argv: list[str] | None = None) -> int:
 
     from sentence_transformers import SentenceTransformer
 
+    embedder = SentenceTransformer(arguments.embedding_model)
+    tokenizer_names = list(arguments.chunk_tokenizer)
+    if arguments.reranker == "cross_encoder":
+        tokenizer_names.insert(0, arguments.cross_encoder_model)
+    additional_tokenizers = []
+    if tokenizer_names:
+        from transformers import AutoTokenizer
+
+        additional_tokenizers = [
+            embedder.tokenizer
+            if name == arguments.embedding_model
+            else AutoTokenizer.from_pretrained(name)
+            for name in dict.fromkeys(tokenizer_names)
+        ]
+
     count = create_database(
-        embedder=SentenceTransformer(arguments.embedding_model),
+        embedder=embedder,
         docs_root=arguments.docs_root,
         max_chunk_tokens=arguments.max_chunk_tokens,
         overlap_tokens=arguments.overlap_tokens,
+        additional_tokenizers=additional_tokenizers,
         manifest_path=arguments.manifest,
         metadata_by_document=metadata,
         metadata_fields=metadata_fields,

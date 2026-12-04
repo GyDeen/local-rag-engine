@@ -44,6 +44,7 @@ def to_chunk(value: Chunk | Mapping[str, Any]) -> Chunk:
 
     record = asdict(value) if is_dataclass(value) else dict(value)
     record.setdefault("text", None)
+    record.setdefault("token_count", None)
     missing = [name for name in _CHUNK_FIELDS if name not in record]
     if missing:
         raise ValueError(
@@ -57,10 +58,9 @@ def to_stored(candidate: RerankCandidate) -> dict[str, Any]:
     """Return the stored chunk record plus the text the candidate already holds.
 
     Answer generation consumes stored chunk records, so this is the single place
-    where a reranked candidate crosses back into that shape. ``chunk_id`` and the
-    offsets stay the anchor's own indexed values, so the record can still be
-    checked against the index; ``chunk_ids`` carries the full provenance of the
-    text, which spans several chunks once the section has been stitched.
+    where a reranked candidate crosses back into that shape. The ID, offsets,
+    and token count describe the indexed anchor chunk. ``chunk_ids`` names all
+    source chunks when evidence spans a stitched section.
     """
 
     return {
