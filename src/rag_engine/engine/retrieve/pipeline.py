@@ -28,7 +28,7 @@ from rag_engine.engine.rerank.llm_reranker.pipeline import (
     explore_evidence,
 )
 from rag_engine.engine.rerank.selection import stitch_evidence
-from rag_engine.engine.vector_store.base import VectorSearch, search_index
+from rag_engine.engine.vector_store.base import ChunkSearch, search_index
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import RetrievalError
 from rag_engine.logging_config import log_operation
@@ -87,7 +87,7 @@ class RetrievalResult:
 def retrieve_candidate_chunks(
     query_text: str | PreparedQuery,
     embedder: "SentenceTransformer",
-    database: VectorSearch,
+    database: ChunkSearch,
     chunk_limit: int = 50,
     *,
     hybrid_search: bool = True,
@@ -116,7 +116,7 @@ def retrieve_candidate_chunks(
 def search_candidate_chunks(
     query: str,
     embedder: "SentenceTransformer",
-    database: VectorSearch,
+    database: ChunkSearch,
     chunk_limit: int,
     filters: SearchFilters | None = None,
     *,
@@ -145,7 +145,7 @@ def retrieve_evidence(
     *,
     query_text: str,
     embedder: "SentenceTransformer",
-    database: VectorSearch,
+    database: ChunkSearch,
     reranker: str = "cross_encoder",
     chunk_limit: int = 50,
     llm_chunk_limit: int | None = None,

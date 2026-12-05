@@ -1,7 +1,7 @@
 from collections.abc import Set
 from typing import TYPE_CHECKING
 
-from rag_engine.engine.vector_store.base import VectorSearch, search_index
+from rag_engine.engine.vector_store.base import ChunkSearch, search_index
 from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
 
 if TYPE_CHECKING:
@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 def search_unseen(
     query: str,
     embedder: "SentenceTransformer",
-    database: VectorSearch,
+    database: ChunkSearch,
     seen_ids: Set[str],
     *,
     limit: int = 5,

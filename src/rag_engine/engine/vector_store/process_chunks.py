@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
     from .data_chunking import TokenCounter
 
-from .base import VectorDatabaseAdapter
+from .base import ChunkStore
 from .database_metadata_model import Chunk
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 def embed_and_store_chunks(
     chunks: list[Chunk],
     embedder: "SentenceTransformer",
-    database: VectorDatabaseAdapter,
+    database: ChunkStore,
     batch_size: int = 128,
     *,
     token_counter: TokenCounter,
@@ -52,7 +52,7 @@ def embed_and_store_chunks(
 def _embed_and_store_batch(
     chunks: list[Chunk],
     embedder: "SentenceTransformer",
-    database: VectorDatabaseAdapter,
+    database: ChunkStore,
     token_counter: TokenCounter,
     max_chunk_tokens: int,
 ) -> None:

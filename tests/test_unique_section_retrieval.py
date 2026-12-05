@@ -37,8 +37,8 @@ def test_file_limit_keeps_multiple_passages_from_the_selected_file():
         _chunk("manual-b#0", "manual-b.md", "Reset worker"),
         _chunk("manual-a#2", "manual-a.md", "Check wiring", start=50),
     ]
-    database = Mock(spec=["similarity_search"])
-    database.similarity_search.return_value = candidates
+    database = Mock(spec=["search"])
+    database.search.return_value = candidates
 
     result = retrieve_evidence(
         query_text="Worker fault",
@@ -54,7 +54,7 @@ def test_file_limit_keeps_multiple_passages_from_the_selected_file():
         ("manual-a#0", "manual-a#1"),
         ("manual-a#2",),
     ]
-    assert database.similarity_search.call_args.kwargs["limit"] == 4
+    assert database.search.call_args.kwargs["limit"] == 4
 
 
 @pytest.mark.parametrize(
@@ -96,3 +96,22 @@ def test_section_limit_remains_a_compatibility_alias():
     )
 
     assert arguments.file_limit == 2
+
+
+def test_cli_dense_weight_overrides_environment(monkeypatch):
+    question = "How do I reset the worker?"
+    monkeypatch.delenv("RAG_DENSE_WEIGHT", raising=False)
+    assert cli._parse_arguments([question]).dense_weight == 0.15
+
+    monkeypatch.setenv("RAG_DENSE_WEIGHT", "0.3")
+    assert cli._parse_arguments([question]).dense_weight == 0.3
+    assert cli._parse_arguments([question, "--dense-weight", "0"]).dense_weight == 0
+
+    with pytest.raises(SystemExit):
+        cli._parse_arguments([question, "--dense-weight", "invalid"])
+
+
+def test_cli_can_disable_hybrid_search():
+    question = "How do I reset the worker?"
+    assert cli._parse_arguments([question]).hybrid_search is True
+    assert cli._parse_arguments([question, "--no-hybrid-search"]).hybrid_search is False

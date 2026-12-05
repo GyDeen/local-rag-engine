@@ -58,7 +58,7 @@ def test_ingest_and_index_preserve_source_names(tmp_path):
         collection_name="general",
     )
     database = open_database(database_path=database_path, collection_name="general")
-    chunks = database.similarity_search([1.0, 0.0], SearchFilters(), limit=3)
+    chunks = database.search([1.0, 0.0], SearchFilters(), limit=3)
     assert {chunk.metadata["source_document"] for chunk in chunks} == {
         "guide.txt",
         "guide.md",

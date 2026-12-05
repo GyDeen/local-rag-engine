@@ -154,7 +154,6 @@ def create_database(
         chunks,
         embedder,
         database,
-        docs_root=docs_path,
         token_counter=embedder_counter,
         max_chunk_tokens=max_chunk_tokens,
     )

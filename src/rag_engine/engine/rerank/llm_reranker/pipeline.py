@@ -14,7 +14,7 @@ from rag_engine.engine.rerank.llm_reranker.strategy import (
     LLMCaller,
     RerankDecision,
 )
-from rag_engine.engine.vector_store.base import VectorSearch
+from rag_engine.engine.vector_store.base import ChunkSearch
 from rag_engine.engine.vector_store.database_metadata_model import (
     Chunk,
     SearchFilters,
@@ -118,7 +118,7 @@ def explore_evidence(
     query: str,
     initial_chunks: Iterable[Chunk | RerankCandidate],
     embedder: "SentenceTransformer",
-    database: VectorSearch,
+    database: ChunkSearch,
     llm_caller: LLMCaller | None = None,
     rerank_strategy: RerankStrategy | None = None,
     file_limit: int = DEFAULT_FILE_LIMIT,

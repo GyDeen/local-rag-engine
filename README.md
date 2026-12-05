@@ -35,7 +35,7 @@ flowchart TD
     Sources["Source documents"] --> Ingest["Ingestion"]
     Ingest --> Markdown["Markdown and source provenance"]
     Markdown --> Indexing["Chunking and embedding"]
-    Indexing --> Index[("Chroma index")]
+    Indexing --> Index[("Chroma and SQLite FTS5 indexes")]
 
     HTTP["FastAPI"] --> Runtime["Shared retrieval runtime"]
     Evaluation["Offline evaluation"] --> Runtime
@@ -53,6 +53,8 @@ flowchart TD
 | [HTTP service](src/rag_engine/serving/) | Serves evidence and optional cited answers through FastAPI. |
 | [CLI](src/rag_engine/cli/) | Runs ingestion, indexing, and local queries. |
 | [Evaluation](src/rag_eval/) | Exercises the application and scores results against reference labels. |
+
+See the [database architecture note](docs/database-architecture.md) for the adapter design, its trade-offs, and the options for switching storage backends.
 
 ## HTTP API for a UI
 

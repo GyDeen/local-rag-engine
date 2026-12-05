@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.engine.rerank.factory import create_rerank_strategy
 from rag_engine.engine.vector_store.backends import open_database
-from rag_engine.engine.vector_store.base import VectorSearch
+from rag_engine.engine.vector_store.base import ChunkSearch
 from rag_engine.logging_config import log_operation
 from rag_engine.settings import (
     DEFAULT_COLLECTION_NAME,
@@ -34,7 +34,7 @@ class RagRuntime:
     """
 
     embedder: SentenceTransformer
-    database: VectorSearch
+    database: ChunkSearch
     reranker: str = "cross_encoder"
     rerank_strategy: RerankStrategy | None = None
     file_limit: int = DEFAULT_FILE_LIMIT

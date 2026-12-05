@@ -30,7 +30,7 @@ def runtime_dependencies(tmp_path, monkeypatch):
     text = "Consult the documented procedure before resetting the worker. " * 6
     questions = ("How do I reset the worker?", "How do I clear the queue?")
     database = Mock()
-    database.similarity_search.return_value = [
+    database.search.return_value = [
         Chunk(
             chunk_id="manual-1",
             document_id="manual.md",
@@ -88,7 +88,7 @@ def test_different_questions_reuse_resources_and_retrieve_fresh_evidence(
         factory.assert_called_once()
     assert deps.encoder.encode.call_count == 2
     assert deps.cross_encoder.predict.call_count == 2
-    assert deps.database.similarity_search.call_count == 2
+    assert deps.database.search.call_count == 2
     strategy_factory.assert_not_called()
     assert [result["question"] for result in results] == list(deps.questions)
     assert all(result["evidence"][0]["location"] == "manual.md" for result in results)
@@ -190,9 +190,9 @@ def test_llm_runtime_follows_up_when_the_initial_evidence_is_insufficient(
     runtime_dependencies,
 ):
     deps = runtime_dependencies
-    [initial] = deps.database.similarity_search.return_value
+    [initial] = deps.database.search.return_value
     recovery = replace(initial, chunk_id="manual-2", section="Queue reset")
-    deps.database.similarity_search.side_effect = [[initial], [initial, recovery]]
+    deps.database.search.side_effect = [[initial], [initial, recovery]]
 
     def decision(id, *, sufficient, queries):
         return json.dumps(
@@ -231,9 +231,9 @@ def test_llm_runtime_follows_up_when_the_initial_evidence_is_insufficient(
 
 def test_llm_runtime_accepts_a_custom_agentic_strategy(runtime_dependencies):
     deps = runtime_dependencies
-    [initial] = deps.database.similarity_search.return_value
+    [initial] = deps.database.search.return_value
     recovery = replace(initial, chunk_id="manual-2", section="Queue reset")
-    deps.database.similarity_search.side_effect = [[initial], [initial, recovery]]
+    deps.database.search.side_effect = [[initial], [initial, recovery]]
     follow_up = "queue reset procedure"
 
     def judge(query, candidates, **round_context):
@@ -381,8 +381,8 @@ def test_service_validates_candidate_limits_against_fixed_file_cap(
 
 def test_runtime_file_cap_is_fixed_and_used_for_every_request(runtime_dependencies):
     deps = runtime_dependencies
-    first_chunk = deps.database.similarity_search.return_value[0]
-    deps.database.similarity_search.return_value.append(
+    first_chunk = deps.database.search.return_value[0]
+    deps.database.search.return_value.append(
         replace(
             first_chunk,
             chunk_id="second-1",

@@ -73,8 +73,8 @@ def test_retrieval_endpoint_reuses_runtime_and_never_generates(
         assert (
             client.post("/api/v1/retrieve", json={"code": "unknown"}).status_code == 422
         )
-        runtime.database.similarity_search.return_value = []
-        runtime.database.similarity_search.side_effect = None
+        runtime.database.search.return_value = []
+        runtime.database.search.side_effect = None
         assert (
             client.post(
                 "/api/v1/retrieve", json={"question": "Which procedure documents a"}
@@ -142,7 +142,7 @@ def test_http_retrieval_runs_four_workers_and_rejects_overflow(
 
 def test_retrieval_response_keeps_stitched_text_and_every_source_id(runtime_service):
     runtime, _ = runtime_service
-    chunk = runtime.database.similarity_search(query_embedding=[0])[0]
+    chunk = runtime.database.search(query=[0])[0]
     chunk.metadata["source_pages"] = [3, 4]
     candidate = RerankCandidate(
         chunk, "First passage. Second passage.", chunk_ids=("first", "second")
@@ -431,9 +431,7 @@ def runtime_service():
         tolist=lambda: ["abcd".index(query[-1])]
     )
     database = Mock()
-    database.similarity_search.side_effect = lambda **kwargs: [
-        chunks[kwargs["query_embedding"][0]]
-    ]
+    database.search.side_effect = lambda **kwargs: [chunks[kwargs["query"][0]]]
     strategy = SimpleNamespace(rerank=Mock(side_effect=lambda query, pool: pool))
     runtime = RagRuntime(embedder, database, rerank_strategy=strategy)
     return runtime, RetrievalOptions()
@@ -465,7 +463,7 @@ def test_http_repeated_resolve_generates_each_answer(runtime_service, monkeypatc
         ]
         assert client.get("/health/ready").json()["inference_ready"] is True
     assert generator.call_count == 2
-    assert runtime.database.similarity_search.call_count == 2
+    assert runtime.database.search.call_count == 2
 
 
 def test_http_reuses_runtime_and_retrieves_while_generations_are_busy(
@@ -559,7 +557,7 @@ def test_http_reuses_runtime_and_retrieves_while_generations_are_busy(
                     )
                     assert fourth.status_code == 503
                     assert "queue is full" in fourth.json()["detail"]
-                    assert runtime.database.similarity_search.call_count == 5
+                    assert runtime.database.search.call_count == 5
                     assert not started["c"].is_set()
                     assert app.state.backend is retained
                 finally:
@@ -617,7 +615,7 @@ def test_resolve_uses_only_question_for_retrieval_and_passes_report_to_generatio
     )
     runtime.rerank_strategy.rerank.assert_called_once()
     assert runtime.rerank_strategy.rerank.call_args.args[0] == report["question"]
-    filters = runtime.database.similarity_search.call_args.kwargs["filters"]
+    filters = runtime.database.search.call_args.kwargs["filters"]
     assert list(filters.active_fields()) == []
     generator.assert_called_once()
 
@@ -673,14 +671,14 @@ def test_backend_reports_transport_failure_and_recovers(runtime_service, monkeyp
             with pytest.raises(ServiceUnavailableError):
                 await backend.ask("Which procedure documents a", generate=True)
             assert not backend.health().ready
-            search = runtime.database.similarity_search.side_effect
-            runtime.database.similarity_search.side_effect = None
-            runtime.database.similarity_search.return_value = []
+            search = runtime.database.search.side_effect
+            runtime.database.search.side_effect = None
+            runtime.database.search.return_value = []
             assert (
                 await backend.ask("Which procedure documents b", generate=True)
             ).status == "insufficient_evidence"
             assert not backend.health().ready  # A refusal did not contact the model.
-            runtime.database.similarity_search.side_effect = search
+            runtime.database.search.side_effect = search
             assert (
                 await backend.ask("Which procedure documents a", generate=True)
             ).answer == "Recovered [E1]"
@@ -714,8 +712,8 @@ def test_no_evidence_returns_without_waiting_for_busy_generation(
             )
             try:
                 await wait(started)
-                runtime.database.similarity_search.side_effect = None
-                runtime.database.similarity_search.return_value = []
+                runtime.database.search.side_effect = None
+                runtime.database.search.return_value = []
                 refusal = await asyncio.wait_for(
                     backend.ask("Which procedure documents b", generate=True), 2
                 )
@@ -867,13 +865,13 @@ def test_request_id_reaches_retrieval_and_generation_workers(
 
     runtime, options = runtime_service
     observed = []
-    original_search = runtime.database.similarity_search.side_effect
+    original_search = runtime.database.search.side_effect
 
     def search(**kwargs):
         observed.append(("retrieval", request_id.get()))
         return original_search(**kwargs)
 
-    runtime.database.similarity_search.side_effect = search
+    runtime.database.search.side_effect = search
 
     def generate(*args, **kwargs):
         observed.append(("generation", request_id.get()))
