@@ -8,6 +8,7 @@ from rag_engine.cli.model_arguments import (
     add_retrieval_arguments,
 )
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, OLLAMA_MODEL
+from rag_engine.engine.rerank.factory import create_rerank_strategy
 from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
 from rag_engine.engine.rerank.llm_reranker.pipeline import MAX_SEARCH_ROUNDS
 from rag_engine.engine.retrieve.pipeline import retrieve_evidence
@@ -119,6 +120,13 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.reranker == "llm":
         llm_caller = make_ollama_reranker(model=arguments.model, host=arguments.host)
 
+    rerank_strategy = create_rerank_strategy(
+        arguments.reranker,
+        cross_encoder_model=arguments.cross_encoder_model,
+        dense_weight=arguments.dense_weight,
+        llm_caller=llm_caller,
+        file_limit=arguments.file_limit,
+    )
     retrieval = retrieve_evidence(
         query_text=arguments.question,
         embedder=embedder,
@@ -127,10 +135,8 @@ def main(argv: list[str] | None = None) -> int:
         chunk_limit=arguments.chunk_limit,
         evidence_rank_limit=arguments.evidence_rank_limit,
         file_limit=arguments.file_limit,
-        cross_encoder_model=arguments.cross_encoder_model,
-        dense_weight=arguments.dense_weight,
+        rerank_strategy=rerank_strategy,
         hybrid_search=arguments.hybrid_search,
-        llm_caller=llm_caller,
         max_rounds=arguments.max_rounds,
     )
     output = {

@@ -24,7 +24,7 @@ DEFAULT_COLLECTION_NAME = "docs_bge_m3_c1000_o100"
 
 
 def validate_dense_weight(value: float) -> None:
-    """The cross-encoder blend accepts a weight from zero to one."""
+    """Validate the hybrid Stage 1 score weight for cross-encoder reranking."""
     if type(value) not in (int, float) or not 0 <= value <= 1:
         raise ValueError("dense_weight must be a number between 0 and 1")
 

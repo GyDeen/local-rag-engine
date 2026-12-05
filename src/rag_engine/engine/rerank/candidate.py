@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass, fields, is_dataclass
+from dataclasses import MISSING, asdict, dataclass, fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
@@ -9,14 +9,15 @@ from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.engine.vector_store.process_chunks import read_chunk_text
 from rag_engine.settings import DEFAULT_DOCS_ROOT
 
-_CHUNK_FIELDS = tuple(chunk_field.name for chunk_field in fields(Chunk))
+_CHUNK_FIELDS = fields(Chunk)
 
 
 @dataclass(slots=True)
 class RerankCandidate:
     """A retrieved chunk whose document text is ready for reranking.
 
-    ``score`` is deliberately strategy-defined (a cross-encoder similarity, an LLM rank position, or nothing at all), so shared code never reads it.
+    ``score`` can carry the normalized Stage 1 retrieval score. The
+    cross-encoder replaces it with its final score.
 
     ``chunk_ids`` names every indexed chunk the text was stitched from, in
     offset order, and stays empty while the candidate is exactly ``chunk``. A
@@ -43,22 +44,31 @@ def to_chunk(value: Chunk | Mapping[str, Any]) -> Chunk:
         return value
 
     record = asdict(value) if is_dataclass(value) else dict(value)
-    record.setdefault("text", None)
-    record.setdefault("token_count", None)
-    missing = [name for name in _CHUNK_FIELDS if name not in record]
+    missing = [
+        field.name
+        for field in _CHUNK_FIELDS
+        if field.name not in record
+        and field.default is MISSING
+        and field.default_factory is MISSING
+    ]
     if missing:
         raise ValueError(
             f"Stored chunk is missing required fields: {', '.join(missing)}"
         )
 
-    return Chunk(**{name: record[name] for name in _CHUNK_FIELDS})
+    return Chunk(
+        **{
+            field.name: record[field.name]
+            for field in _CHUNK_FIELDS
+            if field.name in record
+        }
+    )
 
 
 def to_stored(candidate: RerankCandidate) -> dict[str, Any]:
     """Return the stored chunk record plus the text the candidate already holds.
 
-    Answer generation consumes stored chunk records, so this is the single place
-    where a reranked candidate crosses back into that shape. The ID, offsets,
+    The ID, offsets,
     and token count describe the indexed anchor chunk. ``chunk_ids`` names all
     source chunks when evidence spans a stitched section.
     """
