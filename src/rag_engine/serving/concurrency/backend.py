@@ -182,6 +182,8 @@ async def _load_service(*, retrieval_only: bool, model: str, host: str) -> RagSe
     if agentic:
         settings.pop("cross_encoder_model", None)
         settings["llm_caller"] = make_ollama_reranker(model=model, host=host)
+    elif configured_weight := os.getenv("RAG_DENSE_WEIGHT"):
+        settings["dense_weight"] = float(configured_weight)
     runtime = await asyncio.to_thread(RagRuntime.load, **settings)
     if not retrieval_only or agentic:
         await asyncio.to_thread(preload_ollama_model, model=model, host=host)

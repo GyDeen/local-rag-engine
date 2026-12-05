@@ -63,6 +63,7 @@ class RetrievalOptions:
     llm_supplement_limit: int = DEFAULT_SUPPLEMENT_LIMIT
     llm_max_candidates: int = DEFAULT_MAX_CANDIDATES
     evidence_rank_limit: int | None = None
+    hybrid_search: bool = True
 
     def __post_init__(self) -> None:
         validate_evidence_rank_limit(self.evidence_rank_limit)

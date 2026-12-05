@@ -14,6 +14,7 @@ from rag_engine.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_DATABASE_BACKEND,
     DEFAULT_DATABASE_PATH,
+    DEFAULT_DENSE_WEIGHT,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_FILE_LIMIT,
     RERANKERS,
@@ -60,6 +61,7 @@ class RagRuntime:
         embedding_model: str = DEFAULT_EMBEDDING_MODEL,
         reranker: str = "cross_encoder",
         cross_encoder_model: str = DEFAULT_CROSS_ENCODER_MODEL,
+        dense_weight: float = DEFAULT_DENSE_WEIGHT,
         llm_caller: LLMCaller | None = None,
         file_limit: int = DEFAULT_FILE_LIMIT,
         database_backend: str = DEFAULT_DATABASE_BACKEND,
@@ -84,6 +86,7 @@ class RagRuntime:
         rerank_strategy = create_rerank_strategy(
             reranker,
             cross_encoder_model=cross_encoder_model,
+            dense_weight=dense_weight,
             llm_caller=llm_caller,
             file_limit=file_limit,
         )

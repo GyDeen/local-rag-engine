@@ -13,7 +13,10 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 
 from rag_engine.cli.errors import run_cli
-from rag_engine.cli.model_arguments import add_model_arguments
+from rag_engine.cli.model_arguments import (
+    add_model_arguments,
+    add_retrieval_arguments,
+)
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST
 from rag_engine.exceptions import GenerationError
 from rag_engine.logging_config import configure_logging
@@ -160,6 +163,7 @@ def main() -> int:
     add_model_arguments(
         parser, rerankers=("none", "cross_encoder"), default_reranker="none"
     )
+    add_retrieval_arguments(parser)
     parser.add_argument("--chunk-limit", type=int, default=50)
     parser.add_argument("--file-limit", type=int, default=DEFAULT_FILE_LIMIT)
     parser.add_argument("--evidence-rank-limit", type=int)
@@ -221,11 +225,13 @@ def main() -> int:
             embedding_model=args.embedding_model,
             reranker=args.reranker,
             cross_encoder_model=args.cross_encoder_model,
+            dense_weight=args.dense_weight,
             file_limit=args.file_limit,
         ),
         RetrievalOptions(
             docs_root=docs_root,
             chunk_limit=args.chunk_limit,
+            hybrid_search=args.hybrid_search,
             evidence_char_budget=args.char_budget,
             evidence_min_chunk_chars=args.evidence_min_chunk_chars,
             evidence_rank_limit=args.evidence_rank_limit,

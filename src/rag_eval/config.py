@@ -19,6 +19,7 @@ from rag_engine.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_DATABASE_BACKEND,
     DEFAULT_DATABASE_PATH,
+    DEFAULT_DENSE_WEIGHT,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_EVIDENCE_CHAR_BUDGET,
     DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
@@ -68,6 +69,8 @@ class GenerationSettings:
     collection: str = DEFAULT_COLLECTION_NAME
     cases: str = str(PROJECT_ROOT / "examples/questions.jsonl")
     evidence_rank_limit: int | None = None
+    dense_weight: float = DEFAULT_DENSE_WEIGHT
+    hybrid_search: bool = True
 
 
 @dataclass(slots=True)
@@ -146,6 +149,8 @@ def validate(config: EvaluationConfig) -> None:
         raise ValueError(
             "generation.llm_max_candidates must be at least llm_supplement_limit"
         )
+    if type(generation.hybrid_search) is not bool:
+        raise ValueError("generation.hybrid_search must be a boolean")
     validate_evidence_rank_limit(generation.evidence_rank_limit)
     if generation.evidence_char_budget < 1:
         raise ValueError("generation.evidence_char_budget must be at least 1")
