@@ -36,7 +36,6 @@ from rag_engine.settings import (
     DEFAULT_COLLECTION_NAME,
     DEFAULT_DATABASE_BACKEND,
     DEFAULT_DATABASE_PATH,
-    DEFAULT_DOCS_ROOT,
     DEFAULT_FILE_LIMIT,
     PROJECT_ROOT,
 )
@@ -52,11 +51,17 @@ def _file_versions(root: Path, pattern: str) -> list[tuple[str, int, int]]:
         raise FileNotFoundError(f"Cache version source does not exist: {root}")
     versions = []
     for path in sorted(root.rglob(pattern)):
-        if path.is_file():
-            stat = path.stat()
-            versions.append(
-                (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size)
-            )
+        if path.name.endswith((".lock", "-shm")):
+            continue
+        try:
+            if path.is_file():
+                stat = path.stat()
+                versions.append(
+                    (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size)
+                )
+        except FileNotFoundError:
+            # SQLite may checkpoint and remove its WAL between listing and stat.
+            continue
     return versions
 
 
@@ -66,7 +71,7 @@ def _answer_cache_key(arguments: argparse.Namespace) -> str:
     payload = {
         "format": CACHE_FORMAT_VERSION,
         "question": arguments.question,
-        "docs": _file_versions(DEFAULT_DOCS_ROOT, "*.md"),
+        "index": _file_versions(arguments.database_path, "*"),
         "code": _file_versions(Path(__file__).resolve().parents[1], "*.py"),
         "settings": {
             "database_backend": arguments.database_backend,

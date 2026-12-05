@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -29,13 +28,12 @@ from rag_engine.engine.rerank.llm_reranker.pipeline import (
     explore_evidence,
 )
 from rag_engine.engine.rerank.selection import stitch_evidence
-from rag_engine.engine.vector_store.base import VectorSearch
-from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
+from rag_engine.engine.vector_store.base import VectorSearch, search_index
+from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import RetrievalError
 from rag_engine.logging_config import log_operation
 from rag_engine.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
-    DEFAULT_DOCS_ROOT,
     DEFAULT_EVIDENCE_CHAR_BUDGET,
     DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
     DEFAULT_FILE_LIMIT,
@@ -85,14 +83,16 @@ class RetrievalResult:
         }
 
 
-@log_operation("Vector retrieval", error_type=RetrievalError)
+@log_operation("Candidate retrieval", error_type=RetrievalError)
 def retrieve_candidate_chunks(
     query_text: str | PreparedQuery,
     embedder: "SentenceTransformer",
     database: VectorSearch,
     chunk_limit: int = 50,
-) -> list[Chunk]:
-    """Return ranked candidates for query text or an already prepared query."""
+    *,
+    hybrid_search: bool = True,
+) -> list[RerankCandidate]:
+    """Return candidates in retrieval order with their Stage 1 scores."""
     if chunk_limit < 1:
         raise ValueError("Chunk limit must be at least 1")
     prepared = (
@@ -104,7 +104,12 @@ def retrieve_candidate_chunks(
     if not isinstance(query, str) or not query.strip():
         raise ValueError("Prepared query must contain non-empty query_text")
     return search_candidate_chunks(
-        query, embedder, database, chunk_limit, prepared.metadata_filter
+        query,
+        embedder,
+        database,
+        chunk_limit,
+        prepared.metadata_filter,
+        hybrid_search=hybrid_search,
     )
 
 
@@ -114,16 +119,25 @@ def search_candidate_chunks(
     database: VectorSearch,
     chunk_limit: int,
     filters: SearchFilters | None = None,
-) -> list[Chunk]:
+    *,
+    hybrid_search: bool = True,
+) -> list[RerankCandidate]:
     """Search ordinary document text with an explicit query and optional filters."""
     if not query.strip() or chunk_limit < 1:
         raise ValueError("A nonempty query and positive chunk limit are required")
-    vector = embedder.encode(query, normalize_embeddings=True)
-    return database.similarity_search(
-        query_embedding=vector.tolist(),
-        filters=filters or SearchFilters(),
-        limit=chunk_limit,
+    vector = embedder.encode(query, normalize_embeddings=True).tolist()
+    hits = search_index(
+        database,
+        query,
+        vector,
+        filters or SearchFilters(),
+        chunk_limit,
+        hybrid_search=hybrid_search,
     )
+    candidates = build_rerank_candidates((chunk for chunk, _ in hits))
+    for candidate, (_, score) in zip(candidates, hits, strict=True):
+        candidate.score = score
+    return candidates
 
 
 @log_operation("Retrieval", error_type=RetrievalError)
@@ -137,11 +151,11 @@ def retrieve_evidence(
     llm_chunk_limit: int | None = None,
     file_limit: int = DEFAULT_FILE_LIMIT,
     cross_encoder_model: str = DEFAULT_CROSS_ENCODER_MODEL,
+    hybrid_search: bool = True,
     rerank_strategy: RerankStrategy | None = None,
     llm_caller: LLMCaller | None = None,
     max_rounds: int = MAX_SEARCH_ROUNDS,
     input_context: Mapping[str, Any] | None = None,
-    docs_root: str | Path = DEFAULT_DOCS_ROOT,
     evidence_char_budget: int = DEFAULT_EVIDENCE_CHAR_BUDGET,
     evidence_min_chunk_chars: int = DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
     evidence_rank_limit: int | None = None,
@@ -157,20 +171,19 @@ def retrieve_evidence(
 
     ``"cross_encoder"``
         Rerank with a local cross-encoder. This is the default. Supply an existing
-        ``rerank_strategy`` to reuse its model; otherwise construct one for this call.
+        ``rerank_strategy`` to reuse its model or customize its dense weight.
     ``"llm"``
         Let the LLM rank the candidates and supplement them when it reports
         missing evidence. Assessment and exploration stay in the LLM implementation.
     ``"none"``
-        Skip reranking and keep vector order. No reranker is imported or
-        constructed, so nothing is downloaded or loaded into memory.
+        Keep the Stage 1 ranking without a second-stage model.
 
     Whichever strategy orders the candidates, the same rule turns that order
     into evidence: the chosen sections are completed from the candidate pool and
     stitched into contiguous text, up to ``evidence_char_budget`` characters over
     at most ``file_limit`` files. When ``evidence_rank_limit`` is set, only the
     first N ordered chunks may contribute, including during section completion.
-    With no reranker this cutoff uses vector order.
+    With no reranker this cutoff uses the Stage 1 order.
 
     The four ``llm_*`` budgets bound what the LLM judge is shown: the character
     budget for its whole candidate pool, the per-chunk ceiling inside that pool,
@@ -209,11 +222,12 @@ def retrieve_evidence(
         if reranker == "llm" and llm_chunk_limit is not None
         else chunk_limit
     )
-    chunks = retrieve_candidate_chunks(
+    candidates = retrieve_candidate_chunks(
         query_text=prepared,
         embedder=embedder,
         database=database,
         chunk_limit=candidate_limit,
+        hybrid_search=hybrid_search,
     )
     stop_reason = "strategy_selected"
     assessment = None
@@ -221,7 +235,7 @@ def retrieve_evidence(
     if reranker == "llm":
         exploration = explore_evidence(
             query=prepared.query_text,
-            initial_chunks=chunks,
+            initial_chunks=candidates,
             embedder=embedder,
             database=database,
             rerank_strategy=rerank_strategy,
@@ -231,9 +245,9 @@ def retrieve_evidence(
             max_candidates=llm_max_candidates,
             pool_char_budget=llm_pool_char_budget,
             pool_chunk_chars=llm_pool_chunk_chars,
-            docs_root=docs_root,
             input_context=dict(input_context) if input_context else None,
             filters=prepared.metadata_filter,
+            hybrid_search=hybrid_search,
         )
         ranked = exploration.ranked
         pool = exploration.evidence_pool
@@ -241,12 +255,23 @@ def retrieve_evidence(
         stop_reason = exploration.stop_reason
         trace = exploration.trace
     else:
-        pool = build_rerank_candidates(chunks, docs_root=docs_root)
-        ranked = (
-            pool
-            if reranker == "none"
-            else rerank_strategy.rerank(prepared.query_text, pool)
-        )
+        pool = candidates
+        if reranker == "none":
+            ranked = pool
+        else:
+            from rag_engine.engine.rerank.cross_encoder.strategy import (
+                CrossEncoderReranker,
+            )
+
+            if isinstance(rerank_strategy, CrossEncoderReranker):
+                used_hybrid_search = hybrid_search and callable(
+                    getattr(type(database), "hybrid_search", None)
+                )
+                ranked = rerank_strategy.rerank(
+                    prepared.query_text, pool, hybrid_search=used_hybrid_search
+                )
+            else:
+                ranked = rerank_strategy.rerank(prepared.query_text, pool)
 
     return RetrievalResult(
         evidence=stitch_evidence(

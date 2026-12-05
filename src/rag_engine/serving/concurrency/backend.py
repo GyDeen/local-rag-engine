@@ -23,7 +23,6 @@ from rag_engine.serving.backend import (
     ServiceUnavailableError,
 )
 from rag_engine.serving.models import QuestionResponse
-from rag_engine.settings import DEFAULT_DOCS_ROOT
 
 from .generation import (
     ConcurrencyGenerationConfig,
@@ -164,7 +163,6 @@ async def _load_service(*, retrieval_only: bool, model: str, host: str) -> RagSe
     """Load the shared runtime and preload the server-owned generation model."""
     rank_limit = os.getenv("RAG_EVIDENCE_RANK_LIMIT")
     options = RetrievalOptions(
-        docs_root=os.getenv("RAG_DOCS_ROOT") or DEFAULT_DOCS_ROOT,
         evidence_rank_limit=int(rank_limit) if rank_limit else None,
     )
     settings: dict[str, Any] = {

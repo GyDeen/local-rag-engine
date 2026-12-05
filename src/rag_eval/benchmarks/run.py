@@ -157,7 +157,6 @@ def main() -> int:
     parser.add_argument(
         "--cases", type=Path, help="Benchmark questions and labels in JSONL"
     )
-    parser.add_argument("--docs-root", type=Path, help="Normalized application corpus")
     parser.add_argument("--database-path", type=Path)
     parser.add_argument("--collection", default="benchmark")
     add_model_arguments(
@@ -207,14 +206,6 @@ def main() -> int:
     if args.output and args.output.exists():
         parser.error("Output exists; choose a new filename")
     root = args.dataset_root.resolve()
-    docs_root = args.docs_root or next(
-        (
-            path
-            for path in (root / "ingested" / "docs", root / "documents", root / "docs")
-            if path.is_dir()
-        ),
-        root / "documents",
-    )
     cases = _cases(args.cases or root / "cases.jsonl", args.limit, args.seed)
     if not cases:
         parser.error("No evaluation cases found")
@@ -229,7 +220,6 @@ def main() -> int:
             file_limit=args.file_limit,
         ),
         RetrievalOptions(
-            docs_root=docs_root,
             chunk_limit=args.chunk_limit,
             hybrid_search=args.hybrid_search,
             evidence_char_budget=args.char_budget,
