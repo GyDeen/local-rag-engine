@@ -1,6 +1,5 @@
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rag_engine.engine.rerank.base import RerankStrategy
@@ -16,10 +15,13 @@ from rag_engine.engine.rerank.llm_reranker.strategy import (
     RerankDecision,
 )
 from rag_engine.engine.vector_store.base import VectorSearch
-from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
+from rag_engine.engine.vector_store.database_metadata_model import (
+    Chunk,
+    SearchFilters,
+)
 from rag_engine.exceptions import RetrievalError
 from rag_engine.logging_config import log_operation
-from rag_engine.settings import DEFAULT_DOCS_ROOT, DEFAULT_FILE_LIMIT
+from rag_engine.settings import DEFAULT_FILE_LIMIT
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -43,9 +45,6 @@ DEFAULT_POOL_CHUNK_CHARS = 4000
 # the ranked list while looking for passages the model has not seen yet.
 DEFAULT_SUPPLEMENT_LIMIT = 5
 DEFAULT_MAX_CANDIDATES = 100
-
-#: Anything the exploration loop can turn into rerank candidates.
-ChunkSource = Chunk | Mapping[str, Any] | RerankCandidate
 
 
 @dataclass(slots=True)
@@ -117,7 +116,7 @@ def _bound_candidates(
 def explore_evidence(
     *,
     query: str,
-    initial_chunks: Iterable[ChunkSource],
+    initial_chunks: Iterable[Chunk | RerankCandidate],
     embedder: "SentenceTransformer",
     database: VectorSearch,
     llm_caller: LLMCaller | None = None,
@@ -128,9 +127,9 @@ def explore_evidence(
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     pool_char_budget: int = DEFAULT_POOL_CHAR_BUDGET,
     pool_chunk_chars: int = DEFAULT_POOL_CHUNK_CHARS,
-    docs_root: str | Path = DEFAULT_DOCS_ROOT,
     input_context: dict[str, Any] | None = None,
     filters: SearchFilters | None = None,
+    hybrid_search: bool = True,
 ) -> ExplorationResult:
     """Return ranked candidates and the complete pool for evidence stitching.
 
@@ -168,7 +167,7 @@ def explore_evidence(
     elif getattr(rerank_strategy, "file_limit") != file_limit:
         raise ValueError("file_limit must match the configured LLM reranker")
     judge: Callable[..., RerankDecision] = getattr(rerank_strategy, "judge")
-    evidence_pool = build_rerank_candidates(initial_chunks, docs_root=docs_root)
+    evidence_pool = build_rerank_candidates(initial_chunks)
     pool = _bound_candidates(evidence_pool, pool_char_budget, pool_chunk_chars)
     seen = {candidate.chunk.chunk_id for candidate in pool}
     attempted: set[str] = set()
@@ -274,6 +273,7 @@ def explore_evidence(
                 limit=supplement_limit,
                 max_candidates=max_candidates,
                 filters=filters,
+                hybrid_search=hybrid_search,
             )
             fresh.extend(chunks)
             history.append(
@@ -286,7 +286,7 @@ def explore_evidence(
         # Reserve half the passage budget for discoveries; retain selected
         # evidence ahead of unselected old candidates in the remaining half.
         if fresh:
-            fresh_candidates = build_rerank_candidates(fresh, docs_root=docs_root)
+            fresh_candidates = build_rerank_candidates(fresh)
             new_pool = _bound_candidates(
                 fresh_candidates, pool_char_budget // 2, pool_chunk_chars
             )

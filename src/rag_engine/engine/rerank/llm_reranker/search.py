@@ -1,7 +1,7 @@
 from collections.abc import Set
 from typing import TYPE_CHECKING
 
-from rag_engine.engine.vector_store.base import VectorSearch
+from rag_engine.engine.vector_store.base import VectorSearch, search_index
 from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
 
 if TYPE_CHECKING:
@@ -17,6 +17,7 @@ def search_unseen(
     limit: int = 5,
     max_candidates: int = 100,
     filters: SearchFilters | None = None,
+    hybrid_search: bool = True,
 ) -> tuple[list[Chunk], int]:
     """Return up to ``limit`` unseen chunks, widening the ranking cut-off.
 
@@ -30,14 +31,17 @@ def search_unseen(
     vector = embedder.encode(query, normalize_embeddings=True).tolist()
     ranking_cutoff = min(max_candidates, max(10, limit))
     while True:
-        results = database.similarity_search(
-            query_embedding=vector,
-            filters=filters if filters is not None else SearchFilters(),
-            limit=ranking_cutoff,
+        results = search_index(
+            database,
+            query,
+            vector,
+            filters or SearchFilters(),
+            ranking_cutoff,
+            hybrid_search=hybrid_search,
         )
         fresh: list[Chunk] = []
         excluded = set(seen_ids)
-        for chunk in results:
+        for chunk, _ in results:
             if chunk.chunk_id not in excluded:
                 fresh.append(chunk)
                 excluded.add(chunk.chunk_id)

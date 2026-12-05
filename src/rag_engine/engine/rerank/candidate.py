@@ -1,15 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import MISSING, asdict, dataclass, fields, is_dataclass
-from pathlib import Path
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
-from rag_engine.engine.vector_store.process_chunks import read_chunk_text
-from rag_engine.settings import DEFAULT_DOCS_ROOT
-
-_CHUNK_FIELDS = fields(Chunk)
 
 
 @dataclass(slots=True)
@@ -37,34 +32,6 @@ class RerankCandidate:
         return self.chunk_ids or (self.chunk.chunk_id,)
 
 
-def to_chunk(value: Chunk | Mapping[str, Any]) -> Chunk:
-    """Get the required chunk index"""
-
-    if isinstance(value, Chunk):
-        return value
-
-    record = asdict(value) if is_dataclass(value) else dict(value)
-    missing = [
-        field.name
-        for field in _CHUNK_FIELDS
-        if field.name not in record
-        and field.default is MISSING
-        and field.default_factory is MISSING
-    ]
-    if missing:
-        raise ValueError(
-            f"Stored chunk is missing required fields: {', '.join(missing)}"
-        )
-
-    return Chunk(
-        **{
-            field.name: record[field.name]
-            for field in _CHUNK_FIELDS
-            if field.name in record
-        }
-    )
-
-
 def to_stored(candidate: RerankCandidate) -> dict[str, Any]:
     """Return the stored chunk record plus the text the candidate already holds.
 
@@ -82,43 +49,12 @@ def to_stored(candidate: RerankCandidate) -> dict[str, Any]:
 
 
 def build_rerank_candidates(
-    chunks: Iterable[Chunk | Mapping[str, Any] | RerankCandidate],
-    docs_root: str | Path = DEFAULT_DOCS_ROOT,
+    chunks: Iterable[Chunk | RerankCandidate],
 ) -> list[RerankCandidate]:
-    """Retrieve the text for offered Chunk therefore build the RerankCandidates"""
-
-    candidates: list[RerankCandidate] = []
-
-    for value in chunks:
-        if isinstance(value, RerankCandidate):
-            candidates.append(value)
-            continue
-
-        chunk = to_chunk(value)
-        if isinstance(value, Mapping):
-            text = value.get("text")
-            truncated = bool(value.get("truncated", False))
-            stored_ids = value.get("chunk_ids") or ()
-        else:
-            text = chunk.text
-            truncated = False
-            stored_ids = ()
-
-        if not text:
-            text = read_chunk_text(
-                docs_root=Path(docs_root),
-                source_path=[str(part) for part in chunk.source_path],
-                start_offset=chunk.start_offset,
-                end_offset=chunk.end_offset,
-            )
-
-        candidates.append(
-            RerankCandidate(
-                chunk=chunk,
-                text=text,
-                truncated=truncated,
-                chunk_ids=tuple(str(chunk_id) for chunk_id in stored_ids),
-            )
-        )
-
-    return candidates
+    """Wrap retrieved chunks with their stored text and evidence metadata."""
+    return [
+        chunk
+        if isinstance(chunk, RerankCandidate)
+        else RerankCandidate(chunk=chunk, text=chunk.text)
+        for chunk in chunks
+    ]
