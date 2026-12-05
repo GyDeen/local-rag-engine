@@ -132,7 +132,7 @@ def test_provenance_survives_cross_page_section_stitching(tmp_path):
         token_counter=lambda value: len(value.split()),
     )
     attach_provenance(chunks, manifest)
-    pool = build_rerank_candidates(chunks, docs)
+    pool = build_rerank_candidates(chunks)
     stitched = stitch_evidence(pool, pool, file_limit=1, char_budget=2000)
     assert len(stitched) == 1
     assert stitched[0].chunk.metadata["source_pages"] == [3, 4]

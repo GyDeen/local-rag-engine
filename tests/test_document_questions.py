@@ -70,7 +70,7 @@ def test_ingest_index_and_question_without_labels_or_catalogue(tmp_path):
             reranker="none",
             file_limit=3,
         ),
-        RetrievalOptions(docs_root=output / "documents", evidence_min_chunk_chars=0),
+        RetrievalOptions(evidence_min_chunk_chars=0),
     )
     # Retrieval uses stored text and provenance, not the original documents.
     for path in source.iterdir():
@@ -131,7 +131,7 @@ def test_document_metadata_controls_http_retrieval(tmp_path):
             ),
             reranker="none",
         ),
-        RetrievalOptions(docs_root=docs, evidence_min_chunk_chars=0),
+        RetrievalOptions(evidence_min_chunk_chars=0),
     )
     question = "What should I check?"
     with TestClient(

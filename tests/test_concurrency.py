@@ -167,7 +167,6 @@ def test_retrieval_only_startup_skips_ollama_and_returns_evidence(
     monkeypatch.setattr(backend_module.RagRuntime, "load", loader)
     monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
     monkeypatch.setenv("RAG_RETRIEVAL_ONLY", "1")
-    monkeypatch.setenv("RAG_DOCS_ROOT", str(options.docs_root))
     with TestClient(create_app()) as client:
         assert client.get("/health/ready").status_code == 200
         assert client.get("/health/ready").json()["inference_ready"] is False
@@ -412,11 +411,10 @@ def test_shutdown_drains_both_active_and_queued_generation():
 
 
 @pytest.fixture
-def runtime_service(tmp_path):
+def runtime_service():
     chunks = {}
     for index, code in enumerate("abcd"):
         text = f"Documented procedure for {code}. " * 12
-        (tmp_path / f"{code}.md").write_text(text)
         chunks[index] = Chunk(
             chunk_id=f"{code}-1",
             document_id=f"{code}.md",
@@ -426,6 +424,7 @@ def runtime_service(tmp_path):
             start_offset=0,
             end_offset=len(text),
             metadata={},
+            text=text,
         )
     embedder = Mock()
     embedder.encode.side_effect = lambda query, **kwargs: SimpleNamespace(
@@ -437,7 +436,7 @@ def runtime_service(tmp_path):
     ]
     strategy = SimpleNamespace(rerank=Mock(side_effect=lambda query, pool: pool))
     runtime = RagRuntime(embedder, database, rerank_strategy=strategy)
-    return runtime, RetrievalOptions(docs_root=tmp_path)
+    return runtime, RetrievalOptions()
 
 
 def test_http_repeated_resolve_generates_each_answer(runtime_service, monkeypatch):
