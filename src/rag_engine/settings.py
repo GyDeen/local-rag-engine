@@ -4,6 +4,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DOCS_ROOT = PROJECT_ROOT / "examples/docs"
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-m3"
 DEFAULT_CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"
+DEFAULT_DENSE_WEIGHT = 0.15
 
 # Generation defaults; environment variables can override deployment settings.
 DEFAULT_OLLAMA_MODEL = "qwen3:4b"
@@ -20,6 +21,12 @@ DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data/vector_db"
 # The collection name records the embedder, because vectors from different
 # models are not interchangeable.
 DEFAULT_COLLECTION_NAME = "docs_bge_m3_c1000_o100"
+
+
+def validate_dense_weight(value: float) -> None:
+    """The cross-encoder blend accepts a weight from zero to one."""
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ValueError("dense_weight must be a number between 0 and 1")
 
 
 def validate_evidence_rank_limit(value: int | None) -> None:

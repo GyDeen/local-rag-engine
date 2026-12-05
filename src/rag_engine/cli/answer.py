@@ -20,7 +20,10 @@ from pathlib import Path
 from typing import Any
 
 from rag_engine.cli.errors import run_cli
-from rag_engine.cli.model_arguments import add_model_arguments
+from rag_engine.cli.model_arguments import (
+    add_model_arguments,
+    add_retrieval_arguments,
+)
 from rag_engine.engine.llm.generation import build_ollama_final_answer, generate_answer
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, OLLAMA_MODEL, call_ollama_llm
 from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
@@ -71,6 +74,8 @@ def _answer_cache_key(arguments: argparse.Namespace) -> str:
             "embedding_model": arguments.embedding_model,
             "reranker": arguments.reranker,
             "cross_encoder_model": arguments.cross_encoder_model,
+            "dense_weight": arguments.dense_weight,
+            "hybrid_search": arguments.hybrid_search,
             "model": arguments.model,
             "host": arguments.host,
             "context_length": arguments.context_length,
@@ -157,6 +162,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="Vector collection or index name.",
     )
     add_model_arguments(parser)
+    add_retrieval_arguments(parser)
     parser.add_argument(
         "--model",
         default=OLLAMA_MODEL,
@@ -253,6 +259,8 @@ def main(argv: list[str] | None = None) -> int:
         evidence_rank_limit=arguments.evidence_rank_limit,
         file_limit=arguments.limit,
         cross_encoder_model=arguments.cross_encoder_model,
+        dense_weight=arguments.dense_weight,
+        hybrid_search=arguments.hybrid_search,
         llm_caller=llm_caller,
         max_rounds=arguments.max_rounds,
     )

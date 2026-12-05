@@ -5,8 +5,10 @@ import os
 
 from rag_engine.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
+    DEFAULT_DENSE_WEIGHT,
     DEFAULT_EMBEDDING_MODEL,
     RERANKERS,
+    validate_dense_weight,
 )
 
 
@@ -44,4 +46,27 @@ def add_model_arguments(
         "--cross-encoder-model",
         default=os.getenv("RAG_CROSS_ENCODER_MODEL") or DEFAULT_CROSS_ENCODER_MODEL,
         help="Model for cross_encoder. Overrides RAG_CROSS_ENCODER_MODEL.",
+    )
+
+
+def add_retrieval_arguments(parser: argparse.ArgumentParser) -> None:
+    def parse_dense_weight(value: str) -> float:
+        try:
+            weight = float(value)
+            validate_dense_weight(weight)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error)) from error
+        return weight
+
+    parser.add_argument(
+        "--dense-weight",
+        type=parse_dense_weight,
+        default=os.getenv("RAG_DENSE_WEIGHT") or DEFAULT_DENSE_WEIGHT,
+        help="Cosine weight in cross-encoder reranking (0–1; defaults to 0.15).",
+    )
+    parser.add_argument(
+        "--hybrid-search",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Combine BM25 and dense retrieval. Use --no-hybrid-search for dense only.",
     )
