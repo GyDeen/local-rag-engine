@@ -57,7 +57,7 @@ python -m rag_eval.benchmarks.run "$dataset" --cases "$raw/cases.jsonl" \
 ```
 
 For interactive questions, [serve the index with FastAPI](../SETUP.md#serve-your-own-documents)
-and set `RAG_RERANKER=none` to match the benchmark's default vector ranking.
+and set `RAG_RERANKER=none` to use the same hybrid search order as this example.
 Pass `--reranker cross_encoder --cross-encoder-model MODEL_OR_PATH` to both
 indexing and evaluation to include the selected reranker's tokenizer at build
 time. The evaluator also accepts `--chunk-limit`, `--file-limit`,

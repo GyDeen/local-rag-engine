@@ -50,7 +50,7 @@ python -m rag_engine.cli.index --docs-root "$corpus/documents" \
   --database-path "$corpus/index" --collection my-documents \
   --embedding-model "$embedding" --max-chunk-tokens 256
 
-RAG_DOCS_ROOT="$corpus/documents" RAG_DATABASE_PATH="$corpus/index" \
+RAG_DATABASE_PATH="$corpus/index" \
 RAG_COLLECTION=my-documents RAG_EMBEDDING_MODEL="$embedding" \
 RAG_RETRIEVAL_ONLY=1 python -m uvicorn rag_engine.serving.app:create_app --factory
 ```
@@ -66,10 +66,26 @@ curl -X POST http://127.0.0.1:8000/api/v1/ask \
 For cited answers, start Ollama with the configured `OLLAMA_MODEL` and start the
 service with `RAG_RETRIEVAL_ONLY=0`. Send `"generate": false` to `/api/v1/ask` for
 evidence only. `/api/v1/retrieve` accepts the same request and always returns
-evidence only. Set `RAG_RERANKER=none` to use vector ranking or
+evidence only. Set `RAG_RERANKER=none` to keep the hybrid search order or
 `RAG_RERANKER=llm` for agentic reranking. Agentic reranking uses the configured
 Ollama model to rank evidence and propose follow-up searches if needed. It
 requires Ollama even in retrieval-only mode.
+
+Search combines BM25 and dense ranks with reciprocal rank fusion. It merges
+duplicate chunk IDs and keeps distinct chunks from the same page or manual
+eligible for reranking. With hybrid search, cross-encoder ranking uses 85%
+from the selected model and 15% from the normalized Stage 1 fusion score by
+default. Dense-only search uses cosine similarity to form the shortlist and
+the cross-encoder alone to rerank it. Set
+`--dense-weight` for retrieval, answers, and benchmarks or use `RAG_DENSE_WEIGHT`
+for CLI and server runs. Use `generation.dense_weight` in evaluation JSON.
+A value of `0` runs cross-encoder-only reranking with the same hybrid shortlist.
+Use `--no-hybrid-search` or set `generation.hybrid_search` to `false` in
+evaluation JSON to retrieve by dense similarity alone. Indexing writes an FTS5
+file (`lexical-<collection-id>.sqlite3`) in the Chroma database directory and
+updates it with each chunk batch. Hybrid search reopens that file across runs.
+Older collections without the file use the in-memory index until the next
+chunk write backfills the persistent index.
 
 ## Chunk sizing
 
@@ -190,8 +206,8 @@ curl -X POST http://127.0.0.1:8000/api/v1/retrieve \
 ```
 
 This mode skips answer generation. `/api/v1/ask` and `/api/v1/resolve` return
-evidence with `answer` and `status` set to `null`. Vector and cross-encoder
-ranking can run without Ollama. Agentic LLM reranking still uses Ollama.
+evidence with `answer` and `status` set to `null`. Hybrid search and cross-encoder
+reranking can run without Ollama. Agentic LLM reranking still uses Ollama.
 
 ## Logging and errors
 
@@ -240,8 +256,7 @@ a replacement in a fresh path or collection. Keep the consumer's database path,
 collection, and embedding model consistent with the build. Indexing and CLI
 commands support path and collection options. The HTTP runtime reads shared
 defaults from `settings.py`. Set `RAG_DATABASE_PATH`, `RAG_COLLECTION`, and
-`RAG_EMBEDDING_MODEL` to serve a different index. Use `RAG_DOCS_ROOT` for the
-indexed document directory, `RAG_RERANKER` to choose `none`, `cross_encoder`, or `llm`,
+`RAG_EMBEDDING_MODEL` to serve a different index. Use `RAG_RERANKER` to choose `none`, `cross_encoder`, or `llm`,
 and `RAG_CROSS_ENCODER_MODEL` to select the cross-encoder. Share the same model
 environment variables when building the index and starting the service. With
 Compose, paths refer to files inside the container.
