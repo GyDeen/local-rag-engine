@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 from rag_engine.engine.vector_store.database_metadata_model import Chunk, MetadataValue
 from rag_engine.engine.vector_store.metadata_extraction import (
@@ -17,10 +18,19 @@ HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 # CommonMark fences: up to three leading spaces, three or more backticks or tildes.
 FENCE_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 FenceMarker = tuple[str, int]
-ChunkPiece = tuple[str, int, int]
+
+
+class ChunkPiece(NamedTuple):
+    text: str
+    start: int
+    end: int
+    table_context: str = ""
+
+
 TokenCounter = Callable[[str], int]
 
-TABLE_ROW_PATTERN = re.compile(r"^\|.*\|$")
+ENCLOSED_TABLE_ROW = re.compile(r"^\|.*\|$")
+TABLE_DELIMITER = re.compile(r":?-+:?")
 CALLOUT_START_PATTERN = re.compile(
     r"^ {0,3}>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$",
     re.IGNORECASE,
@@ -87,8 +97,39 @@ def _closes_fence(line: str, opener: FenceMarker) -> bool:
     return marker[0] == marker_character and len(marker) >= minimum_length
 
 
-def _is_table_row(line: str) -> bool:
-    return bool(TABLE_ROW_PATTERN.match(line.strip()))
+def _pipe_positions(line: str) -> list[int]:
+    """Locate unescaped pipes, including pipes preceded by an even backslash run."""
+    return [
+        match.end() - 1
+        for match in re.finditer(r"(\\*)\|", line)
+        if len(match[1]) % 2 == 0
+    ]
+
+
+def _table_cells(line: str) -> list[str]:
+    line = line.strip()
+    pipes = _pipe_positions(line)
+    if not pipes:
+        return []
+    starts = [0] + [pos + 1 for pos in pipes]
+    ends = pipes + [len(line)]
+    return [
+        line[start:end].strip()
+        for start, end in zip(starts, ends)
+        if start != len(line) and end != 0
+    ]
+
+
+def _table_header(header: str, delimiter: str) -> list[str]:
+    if "-" not in delimiter or "|" not in delimiter:
+        return []
+    if _parse_fence_marker(header) or _is_blockquote_line(header):
+        return []
+    cells = _table_cells(delimiter)
+    if not cells or not all(TABLE_DELIMITER.fullmatch(cell) for cell in cells):
+        return []
+    labels = _table_cells(header)
+    return labels if len(labels) == len(cells) else []
 
 
 def _is_callout_start(line: str) -> bool:
@@ -135,9 +176,29 @@ def find_protected_spans(text: str) -> list[tuple[int, int]]:
             spans.append((line_starts[start_line], line_starts[i]))
             continue
 
-        if _is_table_row(lines[i]):
+        if i + 1 < len(lines) and _table_header(lines[i], lines[i + 1]):
             start_line = i
-            while i < len(lines) and _is_table_row(lines[i]):
+            i += 2
+            while (
+                i < len(lines)
+                and _pipe_positions(lines[i])
+                and _parse_fence_marker(lines[i]) is None
+                and not _is_blockquote_line(lines[i])
+                and get_heading_level(lines[i]) is None
+                and not (i + 1 < len(lines) and _table_header(lines[i], lines[i + 1]))
+            ):
+                i += 1
+            spans.append((line_starts[start_line], line_starts[i]))
+            continue
+
+        if ENCLOSED_TABLE_ROW.fullmatch(lines[i].strip()):
+            start_line = i
+            i += 1
+            while (
+                i < len(lines)
+                and ENCLOSED_TABLE_ROW.fullmatch(lines[i].strip())
+                and not (i + 1 < len(lines) and _table_header(lines[i], lines[i + 1]))
+            ):
                 i += 1
             spans.append((line_starts[start_line], line_starts[i]))
             continue
@@ -147,17 +208,17 @@ def find_protected_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _trim_offsets(text: str, start: int) -> tuple[str, int, int]:
+def _trim_offsets(text: str, start: int) -> ChunkPiece:
     """Strip whitespace while keeping offsets aligned to the original file."""
 
     stripped = text.strip()
     if not stripped:
-        return "", start, start
+        return ChunkPiece("", start, start)
 
     leading_space = len(text) - len(text.lstrip())
     clean_start = start + leading_space
     clean_end = clean_start + len(stripped)
-    return stripped, clean_start, clean_end
+    return ChunkPiece(stripped, clean_start, clean_end)
 
 
 def _paragraph_spans(text: str) -> list[tuple[int, int]]:
@@ -243,6 +304,7 @@ def _split_oversized_span(
     max_tokens: int,
     count_tokens: TokenCounter,
     overlap_tokens: int,
+    context: str = "",
 ) -> list[ChunkPiece]:
     """Split one indivisible structural block, always respecting the token ceiling."""
     result: list[ChunkPiece] = []
@@ -253,11 +315,15 @@ def _split_oversized_span(
             covered_end += 1
             continue
         position = covered_end if overlap_start is None else overlap_start
+        prefix = context
+        if prefix and count_tokens(prefix + text[covered_end]) > max_tokens:
+            prefix = ""
         length = _fitting_length(
             covered_end - position + 1,
             end - position,
             lambda size: (
-                count_tokens(text[position : position + size].strip()) <= max_tokens
+                count_tokens(prefix + text[position : position + size].strip())
+                <= max_tokens
             ),
         )
         if not length:
@@ -272,13 +338,13 @@ def _split_oversized_span(
             boundary = _preferred_boundary(text, position, limit)
             if (
                 covered_end < boundary < limit
-                and count_tokens(text[position:boundary].strip()) <= max_tokens
+                and count_tokens(prefix + text[position:boundary].strip()) <= max_tokens
             ):
                 limit = boundary
 
         piece = _trim_offsets(text[position:limit], position)
-        result.append(piece)
-        _, piece_start, piece_end = piece
+        result.append(piece._replace(table_context=prefix))
+        piece_start, piece_end = piece.start, piece.end
         covered_end = limit
         overlap_start = None
         if overlap_tokens and limit < end:
@@ -293,6 +359,69 @@ def _split_oversized_span(
             if overlap:
                 overlap_start = piece_end - overlap
     return result
+
+
+def _split_table(
+    text: str,
+    labels: list[str],
+    max_tokens: int,
+    count: TokenCounter,
+    overlap: int,
+) -> list[ChunkPiece]:
+    """Pack whole rows, reserving space for a compact header in each continuation."""
+    lines = text.splitlines(keepends=True)
+    header_end = len(lines[0]) + len(lines[1])
+    header = "| " + " | ".join(labels) + " |\n"
+    delimiter = "| " + " | ".join("---" for _ in labels) + " |\n"
+    context = header + delimiter
+    chunks: list[ChunkPiece] = []
+    start = 0
+    end = header_end
+    prefix = ""
+
+    def flush() -> None:
+        if start < end:
+            chunks.append(
+                _trim_offsets(text[start:end], start)._replace(table_context=prefix)
+            )
+
+    if count(text[:header_end].strip()) > max_tokens:
+        chunks.extend(
+            _split_oversized_span(text, 0, header_end, max_tokens, count, overlap)
+        )
+        start = end
+        prefix = context
+
+    for line in lines[2:]:
+        row_end = end + len(line)
+        if count(prefix + text[start:row_end].strip()) <= max_tokens:
+            end = row_end
+            continue
+        flush()
+        start = end
+        end = row_end
+        prefix = context
+        if count(context + line.strip()) <= max_tokens:
+            continue
+
+        # A wide schema or a single long value can exceed a whole passage.
+        # Keep each value associated with its own column while splitting it.
+        pipes = _pipe_positions(line)
+        first = len(line) - len(line.lstrip())
+        last = len(line.rstrip()) - 1
+        cuts = [pos for pos in pipes if first < pos < last]
+        bounds = [0, *cuts, len(line)]
+        for column, (a, b) in enumerate(zip(bounds, bounds[1:])):
+            label = labels[column] if column < len(labels) else ""
+            cell_context = f"{label}: " if label else ""
+            chunks.extend(
+                _split_oversized_span(
+                    text, start + a, start + b, max_tokens, count, overlap, cell_context
+                )
+            )
+        start = end
+    flush()
+    return chunks
 
 
 def _split_section_by_tokens(
@@ -312,23 +441,31 @@ def _split_section_by_tokens(
         nonlocal current_start, current_end
         if current_start is None:
             return
-        value, start, end = _trim_offsets(
+        piece = _trim_offsets(
             text[current_start:current_end], base_offset + current_start
         )
-        if value:
-            chunks.append((value, start, end))
+        if piece.text:
+            chunks.append(piece)
         current_start = None
 
     for block_start, block_end in local_spans:
         block = text[block_start:block_end]
         if count_tokens(block.strip()) > max_tokens:
             flush()
-            pieces = _split_oversized_span(
-                text, block_start, block_end, max_tokens, count_tokens, overlap_tokens
-            )
+            first_lines = block.splitlines()
+            labels = _table_header(*first_lines[:2]) if len(first_lines) >= 2 else []
+            if labels:
+                pieces = _split_table(
+                    block, labels, max_tokens, count_tokens, overlap_tokens
+                )
+            else:
+                pieces = _split_oversized_span(
+                    block, 0, len(block), max_tokens, count_tokens, overlap_tokens
+                )
+            offset = base_offset + block_start
             chunks.extend(
-                (value, start + base_offset, end + base_offset)
-                for value, start, end in pieces
+                piece._replace(start=piece.start + offset, end=piece.end + offset)
+                for piece in pieces
             )
             continue
         if current_start is None:
@@ -423,7 +560,7 @@ def chunk_markdown_file(
             token_counter,
             overlap_tokens,
         )
-        for piece_text, piece_start, piece_end in pieces:
+        for piece in pieces:
             chunks.append(
                 Chunk(
                     chunk_id=f"{document_id}#{len(chunks)}",
@@ -431,11 +568,12 @@ def chunk_markdown_file(
                     document_id=document_id,
                     source_path=source_path,
                     section=section,
-                    start_offset=piece_start,
-                    end_offset=piece_end,
-                    text=piece_text,
+                    start_offset=piece.start,
+                    end_offset=piece.end,
+                    text=piece.text,
+                    table_context=piece.table_context,
                     metadata=dict(metadata),
-                    token_count=token_counter(piece_text),
+                    token_count=token_counter(piece.table_context + piece.text),
                 )
             )
 

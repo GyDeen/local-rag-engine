@@ -93,6 +93,7 @@ def _chunk_to_evaluation_result(chunk: Chunk) -> dict[str, object]:
         "start_offset": chunk.start_offset,
         "end_offset": chunk.end_offset,
         "token_count": chunk.token_count,
+        **({"table_context": chunk.table_context} if chunk.table_context else {}),
         "metadata": chunk.metadata,
     }
 

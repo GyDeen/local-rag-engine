@@ -97,7 +97,10 @@ def _embed_and_store_batch(
         for chunk in chunks
     ]
 
-    for chunk, text in zip(chunks, texts, strict=True):
+    passages = [
+        chunk.table_context + text for chunk, text in zip(chunks, texts, strict=True)
+    ]
+    for chunk, text in zip(chunks, passages, strict=True):
         token_count = token_counter(text)
         if token_count > max_chunk_tokens:
             raise ValueError(
@@ -105,7 +108,7 @@ def _embed_and_store_batch(
                 f"the configured maximum is {max_chunk_tokens}"
             )
 
-    embeddings = embedder.encode(texts, normalize_embeddings=True)
+    embeddings = embedder.encode(passages, normalize_embeddings=True)
 
     indexed_chunks = [
         replace(chunk, text=text, embedding=[float(value) for value in embedding])

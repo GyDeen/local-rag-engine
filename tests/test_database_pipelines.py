@@ -455,3 +455,31 @@ def test_retrieval_import_does_not_load_creation_or_chroma():
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_table_headers_survive_embedding_storage_and_evidence(tmp_path):
+    from rag_engine.engine.llm.evidence import normalise_chunks
+    from rag_engine.engine.rerank.candidate import build_rerank_candidates, to_stored
+    from rag_engine.engine.rerank.selection import stitch_evidence
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    source = docs / "spec.md"
+    schema = "| Model | Voltage |\n| --- | --- |\n"
+    rows = [f"| R{i} | {i}V |" for i in range(5)]
+    source.write_text(schema + "\n".join(rows), encoding="utf-8")
+    embedder = FakeEmbedder()
+    index = tmp_path / "index"
+    count = create_database(embedder, docs, database_path=index, max_chunk_tokens=17)
+    assert count == len(rows)
+    assert embedder.calls == [[schema + row for row in rows]]
+    source.unlink()
+    database = open_database(database_path=index)
+    stored = [database.get_chunk_by_id(f"spec.md#{i}") for i in range(count)]
+    candidates = build_rerank_candidates(stored, docs_root=docs)
+    assert [c.text for c in candidates] == embedder.calls[0]
+    assert all(c.chunk.token_count == 17 for c in candidates)
+    [last] = normalise_chunks([to_stored(candidates[-1])])
+    assert last["text"] == schema + rows[-1]
+    [stitched] = stitch_evidence(candidates, candidates, file_limit=1, char_budget=1000)
+    assert stitched.text == schema + "\n".join(rows)

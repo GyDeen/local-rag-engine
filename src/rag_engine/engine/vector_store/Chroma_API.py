@@ -150,6 +150,7 @@ class ChromaVectorDatabase(VectorDatabaseAdapter):
                 "end_offset": chunk.end_offset,
                 "text": chunk.text,
                 "token_count": chunk.token_count,
+                "table_context": chunk.table_context,
             }
         )
 
@@ -200,6 +201,7 @@ class ChromaVectorDatabase(VectorDatabaseAdapter):
             text=chunk_info["text"],
             metadata=dict(metadata),
             token_count=chunk_info.get("token_count"),
+            table_context=chunk_info.get("table_context", ""),
         )
 
 

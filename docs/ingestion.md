@@ -27,3 +27,14 @@ Ingestion logs unsupported files and empty PDF pages. If a supported document
 produces no usable text or fails to convert, the batch stops before publishing
 partial output. Existing `documents/` and `debug/` directories are protected
 from overwrites.
+
+## Table chunks
+
+When a Markdown pipe table exceeds the indexing token budget, the chunker
+groups complete rows and repeats the column headers for each continuation. If
+a row and its header cannot fit together, the chunker splits the row by column
+and labels each fragment when the label fits. The token count includes these
+labels. Source offsets still point to the original text for page citations.
+
+Build a fresh collection to use the new boundaries. A table that spans PDF
+pages needs a recognizable Markdown header on each separate table block.

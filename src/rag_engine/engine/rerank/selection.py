@@ -92,6 +92,10 @@ def _stitch(
     for candidate in ordered:
         text = candidate.text
         start = candidate.chunk.start_offset
+        context = candidate.chunk.table_context
+        # Overlap is measured in source characters, excluding repeated headers.
+        if context:
+            text = text[len(context) :]
         if covered_until is not None and start < covered_until:
             overlap = covered_until - start
             if overlap >= len(text):
@@ -102,9 +106,23 @@ def _stitch(
             # announced once and never left dangling.
             if contributors and _skipped_documentation(contributors[-1], candidate):
                 parts.append(NOT_CONTINUOUS_MARKER)
+            if context:
+                previous = contributors[-1] if contributors else None
+                same_header = previous is not None and (
+                    previous.chunk.table_context == context
+                    or previous.text.startswith(context)
+                )
+                if not (
+                    same_header
+                    and covered_until is not None
+                    and start <= covered_until + 2
+                ):
+                    parts.append(("\n" if contributors else "") + context)
+                elif start > covered_until:
+                    parts.append("\n")
             parts.append(text)
             contributors.append(candidate)
-        covered_until = max(covered_until or start, candidate.chunk.end_offset)
+            covered_until = max(covered_until or start, candidate.chunk.end_offset)
 
     return "".join(parts), contributors
 
