@@ -4,6 +4,8 @@
 
 Embedding truncation refers to the stored chunk fed to the embedder. Reranker truncation depends on the combined query and chunk, plus the template for Qwen. A supplied manual or article filters the search to the gold document before retrieval.
 
+A dash in a rank metric column means the saved output lacks the ranks needed to compute it. Page metrics deduplicate PDF-page pairs in first-occurrence order.
+
 ## TechManualQA · PDF page retrieval
 
 Page Recall@1 requires the correct PDF and page at rank 1. Scores use the audited labels. The full run covers 594 scoreable questions. The curated run covers 90 answerable questions from LG, Makita, and Omron.
@@ -25,14 +27,76 @@ The matched runs use exact cosine. With the manual unknown, they keep the highes
 
 [Saved original CE](../output/techmanualqa/embeddings/techmanualqa-page-bounded-bge-m3-20261125.json) · [Curated Qwen](../output/techmanualqa/diagnostics/page-retrieval/CURATED-PAGE-RECALL-RESULTS.md) · [Full Qwen](../output/techmanualqa/diagnostics/page-retrieval/CANDIDATE-BUDGET-RESULTS.md)
 
+**Saved BGE-M3 dense and original cross-encoder page ranks**
+
+| Manual | Ranking | Page Recall@1 | Recall@3 | Recall@5 | MRR@10 |
+|---|---|---:|---:|---:|---:|
+| Unknown | Dense | 392/594 | 508/594 | 539/594 | 0.7667 |
+| Unknown | MiniLM CE | 437/594 | 538/594 | 557/594 | 0.8235 |
+| Supplied | Dense | 446/594 | 562/594 | 579/594 | 0.8502 |
+| Supplied | MiniLM CE | 474/594 | 563/594 | 576/594 | 0.8748 |
+
+### Hybrid search weight sweep · page-bounded BGE-M3 · manual unknown
+
+Reused the page-bounded BGE-M3 Chroma index and the audited TechManualQA labels. Dense and BM25 each contributed up to 50 candidates to reciprocal rank fusion (RRF), and reranking used a shortlist of up to 50 candidates in each mode. Page Recall@1 scores the PDF and page of the highest-ranked chunk before stitching.
+
+The MiniLM cross-encoder used a 512-token input cap for this benchmark. The weight controls the contribution of the normalized hybrid Stage 1 score during reranking. A weight of zero uses the cross-encoder alone on the hybrid shortlist. A weight of one reproduces the hybrid Stage 1 ranking.
+
+| Stage 1 | Ranking | Stage 1 weight | Page Recall@1 | Page Recall@3 | Page Recall@5 | Page MRR@10 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Dense only | Stage 1 | — | 392/594 (66.0%) | 508/594 | 539/594 | 0.7667 |
+| Hybrid RRF | Stage 1 | — | 408/594 (68.7%) | 525/594 | 551/594 | 0.7944 |
+| Dense only | MiniLM cross-encoder | — | 437/594 (73.6%) | 538/594 | 557/594 | 0.8235 |
+| Hybrid RRF | MiniLM cross-encoder | 0 | 438/594 (73.7%) | 540/594 | 561/594 | 0.8258 |
+| Hybrid RRF | MiniLM cross-encoder | 0.05 | 439/594 (73.9%) | 542/594 | 563/594 | 0.8298 |
+| Hybrid RRF | MiniLM cross-encoder | 0.15 | **442/594 (74.4%)** | 540/594 | 562/594 | 0.8336 |
+| Hybrid RRF | MiniLM cross-encoder | 0.3 | 439/594 (73.9%) | 540/594 | 563/594 | 0.8319 |
+| Hybrid RRF | MiniLM cross-encoder | 0.5 | **442/594 (74.4%)** | 539/594 | 565/594 | 0.8334 |
+| Hybrid RRF | MiniLM cross-encoder | 0.75 | 438/594 (73.7%) | 539/594 | 561/594 | 0.8289 |
+| Hybrid RRF | MiniLM cross-encoder | 1 | 408/594 (68.7%) | 525/594 | 551/594 | 0.7944 |
+
+The correct page was in the shortlist for 587/594 dense queries (98.8%) and 590/594 hybrid queries (99.3%). Warm Stage 1 median latency was 12.1 ms for dense and 25.5 ms for hybrid, timed before reranking with query embeddings already available.
+
+### Hybrid RRF · Qwen 0.6B and MiniLM fusion · manual unknown
+
+Reused the page-bounded BGE-M3 index and audited TechManualQA labels. Hybrid retrieval used the same Stage 1 budget as the weight sweep above, then kept the highest-ranked chunk per manual for up to ten manuals, following the earlier matched page benchmark. Every row below scores the same shortlist. Both rerankers used a 512-token input cap, including the full Qwen template.
+
+Fusion averages the models’ per-query min-max scores, using MiniLM logits and Qwen yes/no log-odds. The Stage 1 weight blends that average with the normalized RRF score. Page Recall@1 scores the PDF and page of the top-ranked chunk before stitching.
+
+| Ranking | Stage 1 weight | Page Recall@1 | Page Recall@3 | Page Recall@5 | Page MRR@10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hybrid RRF (Stage 1) | — | 408/594 (68.7%) | 444/594 | 454/594 | 0.7203 |
+| MiniLM cross-encoder | 0 | 423/594 (71.2%) | 453/594 | 455/594 | 0.7360 |
+| Qwen3-Reranker-0.6B | 0 | 421/594 (70.9%) | 455/594 | 456/594 | 0.7350 |
+| MiniLM + Qwen 0.6B | 0 | 427/594 (71.9%) | 454/594 | 456/594 | 0.7416 |
+| MiniLM + Qwen 0.6B | 0.15 | **429/594 (72.2%)** | 455/594 | 456/594 | 0.7434 |
+| MiniLM + Qwen 0.6B | 0.50 | 426/594 (71.7%) | 455/594 | 456/594 | 0.7400 |
+
+### Hybrid RRF · Qwen 0.6B and MiniLM fusion · full chunk shortlist
+
+Reused the page-bounded BGE-M3 index and audited TechManualQA labels. Hybrid retrieval passed the full top-50 chunk shortlist to reranking with the manual unknown. Every row below scores the same shortlist. Both rerankers used a 512-token input cap, including the full Qwen template.
+
+Fusion averages the models’ per-query min-max scores, using MiniLM logits and Qwen yes/no log-odds. The Stage 1 weight blends that average with the normalized RRF score. Page Recall@1 scores the PDF and page of the top-ranked chunk before stitching.
+
+| Ranking | Stage 1 weight | Page Recall@1 | Page Recall@3 | Page Recall@5 | Page MRR@10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hybrid RRF (Stage 1) | — | 408/594 (68.7%) | 525/594 | 551/594 | 0.7944 |
+| MiniLM cross-encoder | 0 | 438/594 (73.7%) | 540/594 | 561/594 | 0.8258 |
+| Qwen3-Reranker-0.6B | 0 | 419/594 (70.5%) | 547/594 | 572/594 | 0.8163 |
+| MiniLM + Qwen 0.6B | 0 | 450/594 (75.8%) | 549/594 | 571/594 | 0.8459 |
+| MiniLM + Qwen 0.6B | 0.15 | **453/594 (76.3%)** | 550/594 | 574/594 | 0.8495 |
+| MiniLM + Qwen 0.6B | 0.50 | 450/594 (75.8%) | 546/594 | 572/594 | 0.8445 |
+
 ### Page-bounded Markdown · MiniLM embedder · embedding truncation
 
 Same page-bounded chunk text as the BGE-M3 index. Some chunks exceed MiniLM's **256-token** embedding cap. The run retrieves 50 chunks and ranks distinct pages by their first occurrence in the ranked chunks.
 
-| Corpus | Manual | Dense Page Recall@1 | MiniLM CE Page Recall@1 |
-|---|---|---:|---:|
-| Full 20 manuals | Unknown | 320/594 | **427/594** |
-| Full 20 manuals | Supplied | 391/594 | **471/594** |
+| Manual | Ranking | Page Recall@1 | Recall@3 | Recall@5 | MRR@10 |
+|---|---|---:|---:|---:|---:|
+| Unknown | Dense | 320/594 | 439/594 | 478/594 | 0.6503 |
+| Unknown | MiniLM CE | 427/594 | 518/594 | 536/594 | 0.7978 |
+| Supplied | Dense | 391/594 | 526/594 | 553/594 | 0.7738 |
+| Supplied | MiniLM CE | 471/594 | 560/594 | 570/594 | 0.8688 |
 
 [Saved page ranks](../output/techmanualqa/retrieval/techmanualqa-page-bounded-known-manual-20261125.json)
 
@@ -40,10 +104,12 @@ Same page-bounded chunk text as the BGE-M3 index. Some chunks exceed MiniLM's **
 
 Same page-bounded chunk text, full 20-manual corpus, plain queries without a retrieval prompt, and 50 candidates. MiniLM CE scores chunks before deduplicating pages.
 
-| Manual | Dense Page Recall@1 | MiniLM CE Page Recall@1 |
-|---|---:|---:|
-| Unknown | 368/594 | **439/594** |
-| Supplied | 429/594 | **474/594** |
+| Manual | Ranking | Page Recall@1 | Recall@3 | Recall@5 | MRR@10 |
+|---|---|---:|---:|---:|---:|
+| Unknown | Dense | 368/594 | 499/594 | 526/594 | 0.7352 |
+| Unknown | MiniLM CE | 439/594 | 540/594 | 556/594 | 0.8248 |
+| Supplied | Dense | 429/594 | 548/594 | 573/594 | 0.8247 |
+| Supplied | MiniLM CE | 474/594 | 564/594 | 577/594 | 0.8763 |
 
 [Saved embedding comparison](../output/techmanualqa/embeddings/techmanualqa-page-bounded-qwen3-4b-unprompted-20261125.json)
 
@@ -90,6 +156,9 @@ Article chunks can exceed the 256-token embedding cap. Exact cosine retrieves 10
 | Gold article | Metric | Dense | MiniLM CE | Qwen 0.6B | Dense + MiniLM CE | Dense + Qwen 0.6B |
 |---|---|---:|---:|---:|---:|---:|
 | Unknown | Article Recall@1 | 62/160 | 61/160 | 62/160 | **68/160** | 65/160 |
+| Unknown | Article Recall@3 | — | — | — | — | — |
+| Unknown | Article Recall@5 | — | — | — | — | — |
+| Unknown | Article MRR@10 | — | — | — | — | — |
 | Unknown | Stitched exact match | 51/158 | 52/158 | 55/158 | **56/158** | 55/158 |
 | Supplied | Stitched exact match | 123/158 | **126/158** | **126/158** | 125/158 | 124/158 |
 
@@ -102,6 +171,9 @@ Each chunk fits the 256-token embedding window, with zero token overlap. Retriev
 | Gold article | Metric | Dense | MiniLM CE | Qwen 0.6B | Dense + MiniLM CE | Dense + Qwen 0.6B |
 |---|---|---:|---:|---:|---:|---:|
 | Unknown | Article Recall@1 | 63/160 | 68/160 | **71/160** | 70/160 | 65/160 |
+| Unknown | Article Recall@3 | — | — | — | — | — |
+| Unknown | Article Recall@5 | — | — | — | — | — |
+| Unknown | Article MRR@10 | — | — | — | — | — |
 | Unknown | Stitched exact match | 48/158 | 54/158 | **57/158** | 54/158 | 53/158 |
 | Supplied | Stitched exact match | 119/158 | **121/158** | 119/158 | **121/158** | 120/158 |
 
@@ -111,11 +183,11 @@ Each chunk fits the 256-token embedding window, with zero token overlap. Retriev
 
 The legacy full index was filtered to the curated articles. The repeatable CE baseline retrieves 50 chunks, keeps up to two per article across ten articles, picks each article's best chunk by CE and fuses dense and CE ranks.
 
-| Retrieval | Ranking setup | Article Recall@1 | Stitched exact match |
-|---|---|---:|---:|
-| Filtered vector index search | Dense + MiniLM CE, best of two + equal reciprocal-rank fusion | 132/160 | 107/158 |
-| Exact cosine | Dense | 125/160 | 99/158 |
-| Exact cosine | Dense + MiniLM CE, best of two + equal reciprocal-rank fusion | 131/160 | 106/158 |
+| Retrieval | Ranking setup | Article Recall@1 | Recall@3 | Recall@5 | MRR@10 | Stitched exact match |
+|---|---|---:|---:| ---: | ---: | ---: |
+| Filtered vector index search | Dense + MiniLM CE, best of two + equal reciprocal-rank fusion | 132/160 | — | — | — | 107/158 |
+| Exact cosine | Dense | 125/160 | — | — | — | 99/158 |
+| Exact cosine | Dense + MiniLM CE, best of two + equal reciprocal-rank fusion | 131/160 | — | — | — | 106/158 |
 
 [Original CE baseline](../output/techqa/diagnostics/reranking/matched-496-stitch-results.json)
 
@@ -123,15 +195,15 @@ The legacy full index was filtered to the curated articles. The repeatable CE ba
 
 The same legacy article chunks were re-embedded at 512 tokens. Some chunks still exceed the cap. The original Qwen comparison used 100 candidates, five articles and one chunk per article. The later embedding-window run used exact cosine with 50 candidates and ten articles. This table preserves those settings by row.
 
-| Candidate setup | Ranking setup | Article Recall@1 | Stitched exact match |
-|---|---|---:|---:|
-| 100 → 5 articles, one chunk each | Dense | 125/160 | 96/158 |
-| 100 → 5 articles, one chunk each | MiniLM CE, 512 tokens | 120/160 | 96/158 |
-| 100 → 5 articles, one chunk each | Qwen 0.6B, 256 tokens | 122/160 | 97/158 |
-| 100 → 5 articles, one chunk each | Dense + MiniLM CE, reciprocal-rank fusion | 125/160 | 98/158 |
-| 100 → 5 articles, one chunk each | Dense + Qwen 0.6B, reciprocal-rank fusion | 126/160 | 100/158 |
-| 50 → 10 articles | Dense, exact cosine | 125/160 | 96/158 |
-| 50 → 10 articles, up to two chunks each | Dense + MiniLM CE, CE selects best chunk and ranks are fused | 130/160 | 106/158 |
+| Candidate setup | Ranking setup | Article Recall@1 | Recall@3 | Recall@5 | MRR@10 | Stitched exact match |
+|---|---|---:|---:| ---: | ---: | ---: |
+| 100 → 5 articles, one chunk each | Dense | 125/160 | — | — | — | 96/158 |
+| 100 → 5 articles, one chunk each | MiniLM CE, 512 tokens | 120/160 | — | — | — | 96/158 |
+| 100 → 5 articles, one chunk each | Qwen 0.6B, 256 tokens | 122/160 | — | — | — | 97/158 |
+| 100 → 5 articles, one chunk each | Dense + MiniLM CE, reciprocal-rank fusion | 125/160 | — | — | — | 98/158 |
+| 100 → 5 articles, one chunk each | Dense + Qwen 0.6B, reciprocal-rank fusion | 126/160 | — | — | — | 100/158 |
+| 50 → 10 articles | Dense, exact cosine | 125/160 | — | — | — | 96/158 |
+| 50 → 10 articles, up to two chunks each | Dense + MiniLM CE, CE selects best chunk and ranks are fused | 130/160 | — | — | — | 106/158 |
 
 [Embedding-window comparison](../output/techqa/diagnostics/reranking/window-512/comparison.md)
 
@@ -139,24 +211,24 @@ The same legacy article chunks were re-embedded at 512 tokens. Some chunks still
 
 Chunks fit the 256-token embedding window with zero token overlap. The five-article comparison uses exact cosine. The separate ten-article CE runs use best-of-two chunk selection and equal reciprocal-rank fusion. The hybrid runs take 100 candidates per retriever before reciprocal-rank fusion with constant 60. Qwen's token cap covers the complete prompt.
 
-| Candidate setup | Ranking setup | Article Recall@1 | Stitched exact match |
-|---|---|---:|---:|
-| 100 → 5 articles, one chunk each | Dense | 124/160 | 97/158 |
-| 100 → 5 articles, one chunk each | MiniLM CE, 512 tokens | 118/160 | 94/158 |
-| 100 → 5 articles, one chunk each | Dense + MiniLM CE, min-max | 129/160 | 101/158 |
-| 100 → 5 articles, one chunk each | Qwen 0.6B, 256 tokens | 120/160 | 97/158 |
-| 100 → 5 articles, one chunk each | Qwen 0.6B, 512 tokens | 130/160 | 102/158 |
-| 100 → 5 articles, one chunk each | Dense + Qwen 0.6B, 256 tokens, min-max | 129/160 | 100/158 |
-| 100 → 5 articles, one chunk each | Dense + Qwen 0.6B, 512 tokens, min-max | **134/160** | **105/158** |
-| 100 → 5 articles, one chunk each | Dense + MiniLM CE + Qwen 0.6B, 256 tokens, z-score | 127/160 | 99/158 |
-| 100 → 5 articles, one chunk each | Dense + MiniLM CE + Qwen 0.6B, 512 tokens, z-score or min-max | 133/160 | 103/158 |
-| 100 → 5 articles, one chunk each | Z-score cascade, 512-token Qwen on 46 of 160 queries | 133/160 | 103/158 |
-| 50 or 100 → 10 articles, up to two chunks each | Dense + MiniLM CE, best of two | 126/160 | 102/158 |
-| 50 → 10 articles, up to two chunks each | Dense + GTE ModernBERT reranker, best of two | 120/160 | 97/158 |
-| 50 → 10 articles, up to two chunks each | Dense + Mixedbread DeBERTa reranker, best of two | 124/160 | 94/158 |
-| BM25 + Dense → 10 articles, up to two chunks each | Stage 1 reciprocal-rank fusion | 134/160 | 100/158 |
-| BM25 + Dense → 10 articles, up to two chunks each | Stage 1 + MiniLM CE, min-max | 129/160 | 103/158 |
-| BM25 + Dense → 10 articles, up to two chunks each | Stage 1 + MiniLM CE + gated 512-token Qwen, z-score | 133/160 | 105/158 |
+| Candidate setup | Ranking setup | Article Recall@1 | Recall@3 | Recall@5 | MRR@10 | Stitched exact match |
+|---|---|---:|---:| ---: | ---: | ---: |
+| 100 → 5 articles, one chunk each | Dense | 124/160 | — | — | 0.8450 | 97/158 |
+| 100 → 5 articles, one chunk each | MiniLM CE, 512 tokens | 118/160 | — | — | 0.8116 | 94/158 |
+| 100 → 5 articles, one chunk each | Dense + MiniLM CE, min-max | 129/160 | — | — | 0.8646 | 101/158 |
+| 100 → 5 articles, one chunk each | Qwen 0.6B, 256 tokens | 120/160 | — | — | 0.8315 | 97/158 |
+| 100 → 5 articles, one chunk each | Qwen 0.6B, 512 tokens | 130/160 | — | — | 0.8716 | 102/158 |
+| 100 → 5 articles, one chunk each | Dense + Qwen 0.6B, 256 tokens, min-max | 129/160 | — | — | 0.8658 | 100/158 |
+| 100 → 5 articles, one chunk each | Dense + Qwen 0.6B, 512 tokens, min-max | **134/160** | — | — | 0.8859 | **105/158** |
+| 100 → 5 articles, one chunk each | Dense + MiniLM CE + Qwen 0.6B, 256 tokens, z-score | 127/160 | — | — | 0.8575 | 99/158 |
+| 100 → 5 articles, one chunk each | Dense + MiniLM CE + Qwen 0.6B, 512 tokens, z-score or min-max | 133/160 | — | — | 0.8786 | 103/158 |
+| 100 → 5 articles, one chunk each | Z-score cascade, 512-token Qwen on 46 of 160 queries | 133/160 | — | — | 0.8781 | 103/158 |
+| 50 or 100 → 10 articles, up to two chunks each | Dense + MiniLM CE, best of two | 126/160 | — | — | — | 102/158 |
+| 50 → 10 articles, up to two chunks each | Dense + GTE ModernBERT reranker, best of two | 120/160 | — | — | — | 97/158 |
+| 50 → 10 articles, up to two chunks each | Dense + Mixedbread DeBERTa reranker, best of two | 124/160 | — | — | — | 94/158 |
+| BM25 + Dense → 10 articles, up to two chunks each | Stage 1 reciprocal-rank fusion | 134/160 | — | — | 0.8766 | 100/158 |
+| BM25 + Dense → 10 articles, up to two chunks each | Stage 1 + MiniLM CE, min-max | 129/160 | — | — | 0.8616 | 103/158 |
+| BM25 + Dense → 10 articles, up to two chunks each | Stage 1 + MiniLM CE + gated 512-token Qwen, z-score | 133/160 | — | — | 0.8749 | 105/158 |
 
 The larger CE runs used `gte-reranker-modernbert-base` and `mixedbread-ai/mxbai-rerank-base-v1`, each with a 512-token pair cap.
 
@@ -166,9 +238,9 @@ The larger CE runs used `gte-reranker-modernbert-base` and `mixedbread-ai/mxbai-
 
 The same articles were split with a 256-token budget measured using BGE-M3's tokenizer and zero token overlap. Both the chunk boundaries and the embedder differ from the MiniLM index.
 
-| Candidate setup | Ranking setup | Article Recall@1 | Stitched exact match |
-|---|---|---:|---:|
-| 100 → 10 articles, up to two chunks each | Dense + MiniLM CE, best of two + equal reciprocal-rank fusion | 129/160 | 96/158 |
+| Candidate setup | Ranking setup | Article Recall@1 | Recall@3 | Recall@5 | MRR@10 | Stitched exact match |
+|---|---|---:|---:| ---: | ---: | ---: |
+| 100 → 10 articles, up to two chunks each | Dense + MiniLM CE, best of two + equal reciprocal-rank fusion | 129/160 | — | — | — | 96/158 |
 
 [BGE-M3 run](../output/techqa/diagnostics/chunker-comparison/bge-m3-100.json)
 
@@ -178,11 +250,11 @@ The same articles were split with a 256-token budget measured using BGE-M3's tok
 
 The index uses two converted HTML documents. The transfer run retrieves 50 candidates and keeps up to ten distinct candidates. The score requires the correct source and section heading at rank 1.
 
-| Ranking setup | Section Recall@1 |
-|---|---:|
-| Dense | 3/7 |
-| MiniLM CE | 5/7 |
-| Dense + MiniLM CE, equal fusion | 5/7 |
-| Dense + MiniLM CE, frozen learned fusion | 5/7 |
+| Ranking setup | Section Recall@1 | Recall@3 | Recall@5 | MRR@10 |
+|---|---:|---:|---:|---:|
+| Dense | 3/7 | 6/7 | 7/7 | 0.6786 |
+| MiniLM CE | 5/7 | 7/7 | 7/7 | 0.8571 |
+| Dense + MiniLM CE, equal fusion | 5/7 | 7/7 | 7/7 | 0.8095 |
+| Dense + MiniLM CE, frozen learned fusion | 5/7 | 7/7 | 7/7 | 0.8571 |
 
 [Saved section ranking](../output/techmanualqa/diagnostics/reranking/frozen-transfer-techqa-linuxcnc-20261201.json)
