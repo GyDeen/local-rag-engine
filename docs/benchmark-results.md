@@ -25,6 +25,63 @@ The matched runs use exact cosine. With the manual unknown, they keep the highes
 
 [Saved original CE](../output/techmanualqa/embeddings/techmanualqa-page-bounded-bge-m3-20261125.json) · [Curated Qwen](../output/techmanualqa/diagnostics/page-retrieval/CURATED-PAGE-RECALL-RESULTS.md) · [Full Qwen](../output/techmanualqa/diagnostics/page-retrieval/CANDIDATE-BUDGET-RESULTS.md)
 
+#### MiniLM reranking with section and manual metadata
+
+All four inputs use identical chunk shortlists from the existing 7,480-chunk BGE-M3 index. Dense retrieval uses exact cosine. Hybrid retrieval uses the top 50 dense and 50 BM25 hits with equal-weight RRF, then keeps the first 25 or 50 chunks. MiniLM alone orders each shortlist. The 594 audited questions cover 20 manuals. A hit requires the correct PDF and page.
+
+| Retrieval · manual · chunks | MiniLM input | Page@1 | Recall@3 | Recall@5 | Recall@10 | MRR@10 | Gained / lost at rank 1¹ |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Dense · unknown · 25 | Passage only | 437/594 | 537/594 | 556/594 | 569/594 | 0.8210 | — |
+| Dense · unknown · 25 | Section | 438/594 | 540/594 | 559/594 | 568/594 | 0.8232 | 5 / 4 |
+| Dense · unknown · 25 | Manual | 439/594 | 535/594 | 559/594 | 569/594 | 0.8233 | 12 / 10 |
+| Dense · unknown · 25 | Manual + section | 437/594 | 537/594 | 558/594 | 568/594 | 0.8216 | 13 / 13 |
+| Dense · supplied · 25 | Passage only | 474/594 | 564/594 | 576/594 | 587/594 | 0.8750 | — |
+| Dense · supplied · 25 | Section | 477/594 | 564/594 | 576/594 | 587/594 | 0.8792 | 5 / 2 |
+| Dense · supplied · 25 | Manual | 475/594 | 562/594 | 577/594 | 587/594 | 0.8761 | 11 / 10 |
+| Dense · supplied · 25 | Manual + section | 475/594 | 563/594 | 576/594 | 587/594 | 0.8769 | 12 / 11 |
+| Hybrid · unknown · 25 | Passage only | 438/594 | 540/594 | 562/594 | 579/594 | 0.8272 | — |
+| Hybrid · unknown · 25 | Section | 439/594 | 543/594 | 565/594 | 578/594 | 0.8290 | 5 / 4 |
+| Hybrid · unknown · 25 | Manual | 442/594 | 540/594 | 564/594 | 578/594 | 0.8311 | 13 / 9 |
+| Hybrid · unknown · 25 | Manual + section | 440/594 | 541/594 | 566/594 | 578/594 | 0.8293 | 13 / 11 |
+| Hybrid · unknown · 50 | Passage only | 438/594 | 540/594 | 561/594 | 575/594 | 0.8258 | — |
+| Hybrid · unknown · 50 | Section | 439/594 | 543/594 | 564/594 | 577/594 | 0.8282 | 5 / 4 |
+| Hybrid · unknown · 50 | Manual | 441/594 | 541/594 | 563/594 | 576/594 | 0.8297 | 14 / 11 |
+| Hybrid · unknown · 50 | Manual + section | 438/594 | 541/594 | 565/594 | 576/594 | 0.8268 | 13 / 13 |
+
+¹ Paired against passage-only MiniLM on the same questions. Manual titles and section paths come from each candidate. Duplicates and generic page labels are omitted. Prefixes count toward MiniLM’s 512-token window. For historical index pairs that already exceed it, the benchmark truncates the passage identically across modes. The runtime retains its strict overflow check.
+
+| Retrieval · manual · chunks | Gold page in shortlist | Oversized passage-only pairs | Questions with every pair within 512 | Page@1 on those questions (passage / section / manual / both) |
+|---|---:|---:|---:|---|
+| Dense · unknown · 25 | 578/594 | 270/14,850 | 394/594 | 298 / 297 / 298 / 295 |
+| Dense · supplied · 25 | 590/594 | 259/14,850 | 421/594 | 344 / 346 / 342 / 344 |
+| Hybrid · unknown · 25 | 587/594 | 267/14,850 | 384/594 | 288 / 289 / 291 / 289 |
+| Hybrid · unknown · 50 | 590/594 | 539/29,700 | 264/594 | 200 / 200 / 200 / 199 |
+
+On the 25-chunk hybrid shortlist, manual titles corrected 13 top pages and displaced 9. MRR@10 rose from 0.8272 to 0.8311. The correct manual ranked first on 546 questions in both runs. On the 25-chunk known-manual shortlist, section headings corrected 5 top pages and displaced 2. These small net gains support keeping metadata opt-in.
+
+[Per-question ranks and paired changes](../output/techmanualqa/diagnostics/rerank-metadata/results.json)
+
+#### ModernBERT and DeBERTa hybrid reranking
+
+Best development settings on 594 audited TechManualQA questions, manual unknown. BGE-M3 and BM25 each retrieve 50 chunks. All models rerank the same top 25 RRF chunks with a 512-token pair or prompt cap. Each score stream is min-max normalized within the shortlist. Selection maximizes Page@1 with MRR@10 as tiebreaker.
+
+| Model | Prefix | Stage 1 weight | Page@1 | Recall@3 | Recall@5 | Recall@10 | MRR@10 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| modernbert | section | 0 | 495/594 | 561/594 | 573/594 | 586/594 | 0.8916 |
+| deberta | manual | 0.3 | 452/594 | 546/594 | 561/594 | 584/594 | 0.8435 |
+
+[All prefix and weight combinations](../output/techmanualqa/diagnostics/rerank-metadata/three-models/weight-sweep.json)
+
+#### CPU reranking latency on the 25-chunk hybrid shortlist
+
+A warm timing sample used the same 12 TechManualQA questions, eight CPU threads, batch size 8, and one prefix per model. Timing covers tokenization and scoring after candidate construction.
+
+| Reranker | Prefix | Median per query | Observed range |
+|---|---|---:|---:|
+| MiniLM CE | Manual | 0.234 s | 0.151–0.297 s |
+| ModernBERT | Section | 1.442 s | 1.204–1.645 s |
+| DeBERTa | Manual | 13.561 s | 7.456–17.549 s |
+
 ### Page-bounded Markdown · MiniLM embedder · embedding truncation
 
 Same page-bounded chunk text as the BGE-M3 index. Some chunks exceed MiniLM's **256-token** embedding cap. The run retrieves 50 chunks and ranks distinct pages by their first occurrence in the ranked chunks.
