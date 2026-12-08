@@ -1,0 +1,113 @@
+# TechManualQA · page retrieval on page-bounded indexes
+
+Across 594 questions with the manual unknown, adding BM25 to BGE-M3 dense retrieval raised Page@1 from 392 to 408 and Page Recall@3 from 508 to 525. Reranking the full hybrid top 50 with MiniLM CE raised those counts to 438 and 540. On a 25-chunk hybrid shortlist, ModernBERT with section headings reached 495 at rank 1 and 561 in the top 3.
+
+These runs used character-based page-local chunking. Their chunks fit the indicated embedder. The tables preserve the page-level comparisons, including the setup transferred to TechQA. The full corpus has 594 scoreable questions and the curated corpus has 90.
+
+## BGE-M3 + BM25 · top 25 chunks · ModernBERT and DeBERTa · manual unknown
+
+BGE-M3 dense retrieval and BM25 selected 25 chunks per question from all 20 manuals. Both rerankers completed all 594 questions. Each row shows the metadata prefix and Stage 1 score weight that gave that model its best Page@1. A 0% weight uses the reranker alone to order the hybrid shortlist.
+
+| Reranker | Metadata prefix | Stage 1 weight | Page@1 | Recall@3 | Recall@5 | Recall@10 | MRR@10 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **ModernBERT** | Section heading | 0% | **495/594 (83.3%)** | **561/594 (94.4%)** | **573/594 (96.5%)** | **586/594 (98.7%)** | **0.8916** |
+| DeBERTa | Manual title | 30% | 452/594 (76.1%) | 546/594 (91.9%) | 561/594 (94.4%) | 584/594 (98.3%) | 0.8435 |
+
+ModernBERT scored 494/594 at Page@1 with passage text alone. The section heading added one net hit. Median reranking time on the Mac CPU was 1.44 s per query for ModernBERT. DeBERTa took 13.56 s per query in a separate 12-query timing sample. These timings cover reranking 25 chunks.
+
+**ModernBERT miss audit.** The frozen top 25 contained the gold page for 587/594 questions. Of the 99 Page@1 misses, 92 had a scored gold chunk and seven had none. Three of those seven had a gold chunk at Stage 1 ranks 28, 28 and 39. The other four were absent at depth 50.
+
+| Winning chunk relative to gold | Gold at 2–3 | Gold at 4–10 | Gold below 10 in shortlist | Gold absent | Total |
+|---|---:|---:|---:|---:|---:|
+| Adjacent page in same manual | 7 | 3 | 0 | 0 | 10 |
+| Nonadjacent page, different stored heading | 40 | 10 | 1 | 2 | 53 |
+| Nonadjacent page, same stored heading | 0 | 1 | 0 | 0 | 1 |
+| Another manual | 19 | 11 | 0 | 5 | 35 |
+
+Ranks count distinct manual/page pairs. Heading comparisons use the indexed chunk heading and do not establish a PDF section boundary. The audit pairs each winner with the highest-scoring gold chunk, or an explicitly unscored example when gold was absent.
+
+## Page-bounded Markdown · BGE-M3 · no embedding truncation
+
+Chunks stay within a PDF page. The chunker targets 1,000 characters with up to 100 characters of page-local overlap. All chunks fit the BGE-M3 embedding window. Some Qwen prompts exceed its 512-token cap.
+
+The matched runs use exact cosine. With the manual unknown, they keep the highest dense-ranked page representative from each of up to ten manuals. With the manual supplied, they keep up to ten distinct pages. Both rerankers use a 512-token cap. Fusion uses equal-weight per-query min-max scores. The original CE run scores the chunk pool before deduplicating pages.
+
+| Corpus | Manual | Candidates | Dense | MiniLM CE | Qwen 0.6B | Dense + MiniLM CE | Dense + Qwen 0.6B | Original CE |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Curated 3 manuals | Unknown | 50 or 100 | 67/90 | 69/90 | **70/90** | 68/90 | 69/90 | — |
+| Curated 3 manuals | Supplied | 50 or 100 | 71/90 | 76/90 | 70/90 | **77/90** | 74/90 | — |
+| Full 20 manuals | Unknown | 50 | 392/594 | 407/594 | **411/594** | 404/594 | 406/594 | 437/594 |
+| Full 20 manuals | Unknown | 100 | 392/594 | 407/594 | **411/594** | 405/594 | 406/594 | — |
+| Full 20 manuals | Supplied | 50 | 446/594 | 459/594 | 446/594 | 471/594 | **472/594** | 474/594 |
+| Full 20 manuals | Supplied | 100 | 446/594 | 459/594 | 446/594 | 471/594 | **472/594** | — |
+
+**Saved BGE-M3 dense and original cross-encoder page ranks**
+
+| Manual | Ranking | Page Recall@1 | Recall@3 | Recall@5 | MRR@10 |
+|---|---|---:|---:|---:|---:|
+| Unknown | Dense | 392/594 | 508/594 | 539/594 | 0.7667 |
+| Unknown | MiniLM CE | 437/594 | 538/594 | 557/594 | 0.8235 |
+| Supplied | Dense | 446/594 | 562/594 | 579/594 | 0.8502 |
+| Supplied | MiniLM CE | 474/594 | 563/594 | 576/594 | 0.8748 |
+
+## Hybrid search weight sweep · page-bounded BGE-M3 · manual unknown
+
+Reused the page-bounded BGE-M3 Chroma index and the audited TechManualQA labels. Dense and BM25 each contributed up to 50 candidates to reciprocal rank fusion (RRF), and reranking used a shortlist of up to 50 candidates in each mode. Page Recall@1 scores the PDF and page of the highest-ranked chunk before stitching.
+
+The MiniLM cross-encoder used a 512-token input cap for this benchmark. The weight controls the contribution of the normalized hybrid Stage 1 score during reranking. A weight of zero uses the cross-encoder alone on the hybrid shortlist. A weight of one reproduces the hybrid Stage 1 ranking.
+
+| Stage 1 | Ranking | Stage 1 weight | Page Recall@1 | Page Recall@3 | Page Recall@5 | Page MRR@10 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Dense only | Stage 1 | — | 392/594 (66.0%) | 508/594 | 539/594 | 0.7667 |
+| Hybrid RRF | Stage 1 | — | 408/594 (68.7%) | 525/594 | 551/594 | 0.7944 |
+| Dense only | MiniLM cross-encoder | — | 437/594 (73.6%) | 538/594 | 557/594 | 0.8235 |
+| Hybrid RRF | MiniLM cross-encoder | 0 | 438/594 (73.7%) | 540/594 | 561/594 | 0.8258 |
+| Hybrid RRF | MiniLM cross-encoder | 0.05 | 439/594 (73.9%) | 542/594 | 563/594 | 0.8298 |
+| Hybrid RRF | MiniLM cross-encoder | 0.15 | **442/594 (74.4%)** | 540/594 | 562/594 | 0.8336 |
+| Hybrid RRF | MiniLM cross-encoder | 0.3 | 439/594 (73.9%) | 540/594 | 563/594 | 0.8319 |
+| Hybrid RRF | MiniLM cross-encoder | 0.5 | **442/594 (74.4%)** | 539/594 | 565/594 | 0.8334 |
+| Hybrid RRF | MiniLM cross-encoder | 0.75 | 438/594 (73.7%) | 539/594 | 561/594 | 0.8289 |
+| Hybrid RRF | MiniLM cross-encoder | 1 | 408/594 (68.7%) | 525/594 | 551/594 | 0.7944 |
+
+The correct page was in the shortlist for 587/594 dense queries (98.8%) and 590/594 hybrid queries (99.3%). Warm Stage 1 median latency was 12.1 ms for dense and 25.5 ms for hybrid, timed before reranking with query embeddings already available.
+
+## Hybrid RRF · one chunk per manual, up to ten manuals · Qwen and MiniLM fusion
+
+Reused the page-bounded BGE-M3 index and audited TechManualQA labels. Hybrid retrieval used the same Stage 1 budget as the weight sweep above, then kept the highest-ranked chunk per manual for up to ten manuals, following the earlier matched page benchmark. Every row below scores the same shortlist. Both rerankers used a 512-token input cap, including the full Qwen template.
+
+Fusion averages the models’ per-query min-max scores, using MiniLM logits and Qwen yes/no log-odds. The Stage 1 weight blends that average with the normalized RRF score. Page Recall@1 scores the PDF and page of the top-ranked chunk before stitching.
+
+| Ranking | Stage 1 weight | Page Recall@1 | Page Recall@3 | Page Recall@5 | Page MRR@10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hybrid RRF (Stage 1) | — | 408/594 (68.7%) | 444/594 | 454/594 | 0.7203 |
+| MiniLM cross-encoder | 0 | 423/594 (71.2%) | 453/594 | 455/594 | 0.7360 |
+| Qwen3-Reranker-0.6B | 0 | 421/594 (70.9%) | 455/594 | 456/594 | 0.7350 |
+| MiniLM + Qwen 0.6B | 0 | 427/594 (71.9%) | 454/594 | 456/594 | 0.7416 |
+| MiniLM + Qwen 0.6B | 0.15 | **429/594 (72.2%)** | 455/594 | 456/594 | 0.7434 |
+| MiniLM + Qwen 0.6B | 0.50 | 426/594 (71.7%) | 455/594 | 456/594 | 0.7400 |
+
+## Hybrid RRF · top 50 chunks · Qwen and MiniLM fusion
+
+Reused the page-bounded BGE-M3 index and audited TechManualQA labels. Hybrid retrieval passed the full top-50 chunk shortlist to reranking with the manual unknown. Every row below scores the same shortlist. Both rerankers used a 512-token input cap, including the full Qwen template.
+
+Fusion averages the models’ per-query min-max scores, using MiniLM logits and Qwen yes/no log-odds. The Stage 1 weight blends that average with the normalized RRF score. Page Recall@1 scores the PDF and page of the top-ranked chunk before stitching.
+
+| Ranking | Stage 1 weight | Page Recall@1 | Page Recall@3 | Page Recall@5 | Page MRR@10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hybrid RRF (Stage 1) | — | 408/594 (68.7%) | 525/594 | 551/594 | 0.7944 |
+| MiniLM cross-encoder | 0 | 438/594 (73.7%) | 540/594 | 561/594 | 0.8258 |
+| Qwen3-Reranker-0.6B | 0 | 419/594 (70.5%) | 547/594 | 572/594 | 0.8163 |
+| MiniLM + Qwen 0.6B | 0 | 450/594 (75.8%) | 549/594 | 571/594 | 0.8459 |
+| MiniLM + Qwen 0.6B | 0.15 | **453/594 (76.3%)** | 550/594 | 574/594 | 0.8495 |
+| MiniLM + Qwen 0.6B | 0.50 | 450/594 (75.8%) | 546/594 | 572/594 | 0.8445 |
+
+## Page-bounded Markdown · Qwen 4B embedder · no embedding truncation
+
+Same page-bounded chunk text, full 20-manual corpus, plain queries without a retrieval prompt, and 50 candidates. MiniLM CE scores chunks before deduplicating pages.
+
+| Manual | Ranking | Page Recall@1 | Recall@3 | Recall@5 | MRR@10 |
+|---|---|---:|---:|---:|---:|
+| Unknown | Dense | 368/594 | 499/594 | 526/594 | 0.7352 |
+| Unknown | MiniLM CE | 439/594 | 540/594 | 556/594 | 0.8248 |
+| Supplied | Dense | 429/594 | 548/594 | 573/594 | 0.8247 |
+| Supplied | MiniLM CE | 474/594 | 564/594 | 577/594 | 0.8763 |

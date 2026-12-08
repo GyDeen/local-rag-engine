@@ -1,6 +1,8 @@
 # Public data benchmarks through the application
 
-Each row of `cases.jsonl` supplies a `question` to `RagService.ask()`. Optional generation receives that question and the
+TechManualQA searches for a page inside long, product-focused manuals. IBM TechQA and BEIR NFCorpus search across shorter documents whose topics can overlap. TechQA labels a support article for each answerable question. NFCorpus can grade multiple studies as relevant to one query. See the [corpus comparison and results](benchmark-results/README.md#corpus-structure). NFCorpus uses BEIR’s corpus, queries and relevance judgments with a separate ranking evaluator.
+
+For the application benchmarks below, each row of `cases.jsonl` supplies a `question` to `RagService.ask()`. Optional generation receives that question and the
 retrieved evidence. Expected answers, manual identities,
 reference pages, and procedure steps remain evaluator-only.
 For a retrieval batch without labels, each line needs only a `question` string.

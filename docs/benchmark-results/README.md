@@ -1,0 +1,35 @@
+# Retrieval benchmark results
+
+TechManualQA uses page-bounded chunks verified to fit the embedder. TechQA uses tokenizer-budgeted chunks with zero embedding truncation. Stage 1 retrieves candidate chunks. Stage 2 optionally reranks them or combines reranker and retrieval scores. Each Stage 2 input limit applies to the query and passage together.
+
+**Model names.** MiniLM dense uses `sentence-transformers/all-MiniLM-L6-v2`. MiniLM CE uses `cross-encoder/ms-marco-MiniLM-L6-v2`. Qwen 0.6B denotes `Qwen3-Reranker-0.6B`, and Qwen 4B embedding runs use `Qwen3-Embedding-4B`.
+
+## Corpus structure
+
+| Benchmark | Typical source and length | Where similar material occurs | What the ranking must identify |
+|---|---|---|---|
+| TechManualQA | Long manual for a product or product family · about 17,586 words | Within a manual, the same component can appear in a specification table, operating procedure and safety warning. Similar products can also share instructions. | The labeled PDF page, even when another section gives the same answer |
+| IBM TechQA | Short IBM support article · 433 words in the curated corpus | Separate articles can describe the same product, symptom or error. The distinguishing detail may be a version, cause or resolution. | The particular support article labeled for the question |
+| BEIR NFCorpus | Biomedical research title and abstract · 250 words | Independent studies can address the same topic. Several documents can have positive relevance judgments for one query. | An ordering that places relevant studies early, with graded credit for nDCG |
+
+Lengths are median word counts per source before chunking, using word sequences from the local Markdown for 20 manuals and 496 curated support articles, and title plus abstract for 3,633 NFCorpus records. Topic overlap describes shared subject matter. These runs did not measure duplicate text or establish that overlap caused the reranking results.
+
+
+## Results by benchmark group
+
+Matched runs use BGE-M3 + BM25, followed by ModernBERT on the same top 25 candidates. Each arrow runs from Stage 1 to Stage 2. Hits count queries with a relevant page or document at the indicated depth.
+
+| Corpus group | Benchmark and scope | Hit@1 | Hit@3 | nDCG@10 |
+|---|---|---:|---:|---:|
+| Long manuals | TechManualQA · 594 queries, manual unknown | 408 → 495 | 525 → 561 | — |
+| Short documents | IBM TechQA · 160 queries, 496 articles | 136 → 114 | 152 → 144 | — |
+| Short documents | BEIR NFCorpus · 323 queries, 3,633 documents | 155 → 142 | 208 → 195 | 0.3430 → 0.3371 |
+
+## Detailed results
+
+| Corpus group | Benchmark | Current setups | Legacy setups |
+|---|---|---|---|
+| Long manuals | TechManualQA | [Current](long-manuals/current/techmanualqa.md) | [Legacy](long-manuals/legacy/techmanualqa.md) |
+| Short documents | IBM TechQA | [Current](short-documents/current/techqa.md) | [Legacy](short-documents/legacy/techqa.md) |
+| Short documents | BEIR NFCorpus | [Current](short-documents/current/nfcorpus.md) | — |
+| Section retrieval | LinuxCNC | — | [Legacy](section-retrieval/legacy/linuxcnc.md) |
