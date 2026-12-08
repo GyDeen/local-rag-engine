@@ -10,6 +10,17 @@ A dash in a rank metric column means the saved output lacks the ranks needed to 
 
 Page Recall@1 requires the correct PDF and page at rank 1. Scores use the audited labels. The full run covers 594 scoreable questions. The curated run covers 90 answerable questions from LG, Makita, and Omron.
 
+### December 8 reranker comparison · hybrid top 25 · manual unknown
+
+BGE-M3 dense retrieval and BM25 selected 25 chunks per question from all 20 manuals. Both rerankers completed all 594 questions. Each row shows the metadata prefix and Stage 1 score weight that gave that model its best Page@1. A 0% weight uses the reranker alone to order the hybrid shortlist.
+
+| Reranker | Metadata prefix | Stage 1 weight | Page@1 | Recall@3 | Recall@5 | Recall@10 | MRR@10 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **ModernBERT** | Section heading | 0% | **495/594 (83.3%)** | **561/594 (94.4%)** | **573/594 (96.5%)** | **586/594 (98.7%)** | **0.8916** |
+| DeBERTa | Manual title | 30% | 452/594 (76.1%) | 546/594 (91.9%) | 561/594 (94.4%) | 584/594 (98.3%) | 0.8435 |
+
+ModernBERT scored 494/594 at Page@1 with passage text alone. The section heading added one net hit. Median reranking time on the Mac CPU was 1.44 s per query for ModernBERT. DeBERTa took 13.56 s per query in a separate 12-query timing sample. These timings cover reranking 25 chunks.
+
 ### Page-bounded Markdown · BGE-M3 · no embedding truncation
 
 Chunks stay within a PDF page. The chunker targets 1,000 characters with up to 100 characters of page-local overlap. All chunks fit the BGE-M3 embedding window. Some Qwen prompts exceed its 512-token cap.
