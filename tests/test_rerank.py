@@ -1421,3 +1421,64 @@ def test_rank_cutoff_requires_a_positive_integer(rank_limit):
             char_budget=100,
             evidence_rank_limit=rank_limit,
         )
+
+
+def test_metadata_scoring_uses_only_distinct_source_labels():
+    from rag_engine.engine.rerank.cross_encoder.strategy import scoring_passage
+
+    candidate = build_rerank_candidates(
+        [chunk("c", text="## Setup\nHold the switch.")]
+    )[0]
+    candidate.chunk.metadata["document_title"] = "Makita_XFD12"
+    candidate.chunk.section = "Makita XFD12 > Page-0004 > Controls > Setup"
+
+    assert scoring_passage(candidate, "none") == candidate.text
+    assert scoring_passage(candidate, "manual") == "Makita XFD12\n" + candidate.text
+    assert scoring_passage(candidate, "section") == "Controls\n" + candidate.text
+    assert (
+        scoring_passage(candidate, "both")
+        == "Makita XFD12 > Controls\n" + candidate.text
+    )
+    assert candidate.text == "## Setup\nHold the switch."
+
+
+def test_reranker_drops_only_prefixes_that_overflow(monkeypatch):
+    from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
+
+    model = Mock(prompts={}, default_prompt_name=None, max_seq_length=7)
+
+    def preprocess(pairs, **kwargs):
+        longest = max(
+            len(query.split()) + len(passage.split()) + 3 for query, passage in pairs
+        )
+        return {"input_ids": Mock(shape=(len(pairs), longest))}
+
+    model.preprocess.side_effect = preprocess
+    model.predict.return_value = [0.6, 0.3]
+    monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
+    monkeypatch.setenv("RAG_RERANK_METADATA", "section")
+    candidates = build_rerank_candidates(
+        [chunk("a", text="Fits"), chunk("b", text="Longer source text")]
+    )
+    ranker = cross_encoder.CrossEncoderReranker()
+    ranker.rerank("query", candidates)
+    assert model.predict.call_args.args[0] == [
+        ("query", "Procedure\nFits"),
+        ("query", "Longer source text"),
+    ]
+    assert [candidate.text for candidate in candidates] == [
+        "Fits",
+        "Longer source text",
+    ]
+    with pytest.raises(cross_encoder.RerankingError, match="8 tokens"):
+        ranker.rerank("two words", candidates)
+
+
+def test_invalid_rerank_metadata_fails_before_loading_weights(monkeypatch):
+    from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
+
+    load = Mock()
+    monkeypatch.setattr(cross_encoder, "CrossEncoder", load)
+    with pytest.raises(ValueError, match="RAG_RERANK_METADATA"):
+        cross_encoder.CrossEncoderReranker(metadata_mode="unknown")
+    load.assert_not_called()
