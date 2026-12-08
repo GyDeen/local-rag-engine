@@ -48,7 +48,7 @@ def normalise_chunks(
                 "doc": DOCUMENT_NAMES.get(top_dir, top_dir or UNKNOWN.lower()),
                 "path": path,
                 "section": str(chunk.get("section", "")),
-                "text": text,
+                "text": chunk.get("table_context", "") + text,
                 # Stitched evidence carries several indexed chunks; keeping the
                 # list here means saved results still show what each passage was built from.
                 "chunk_ids": [

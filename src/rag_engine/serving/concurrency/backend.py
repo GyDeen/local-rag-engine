@@ -12,6 +12,7 @@ from rag_engine.engine.llm.llm_callers import (
     OLLAMA_MODEL,
     preload_ollama_model,
 )
+from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import GenerationError, ModelResponseError
 from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
@@ -37,7 +38,6 @@ logger = logging.getLogger(__name__)
 
 
 class GenerationBackend:
-
     def __init__(
         self,
         service: RagService,
@@ -167,13 +167,23 @@ async def _load_service(*, retrieval_only: bool, model: str, host: str) -> RagSe
         docs_root=os.getenv("RAG_DOCS_ROOT") or DEFAULT_DOCS_ROOT,
         evidence_rank_limit=int(rank_limit) if rank_limit else None,
     )
-    settings = {
+    settings: dict[str, Any] = {
         name: value
-        for name in ("database_path", "collection", "embedding_model", "reranker")
+        for name in (
+            "database_path",
+            "collection",
+            "embedding_model",
+            "reranker",
+            "cross_encoder_model",
+        )
         if (value := os.getenv(f"RAG_{name.upper()}"))
     }
+    agentic = settings.get("reranker") == "llm"
+    if agentic:
+        settings.pop("cross_encoder_model", None)
+        settings["llm_caller"] = make_ollama_reranker(model=model, host=host)
     runtime = await asyncio.to_thread(RagRuntime.load, **settings)
-    if not retrieval_only:
+    if not retrieval_only or agentic:
         await asyncio.to_thread(preload_ollama_model, model=model, host=host)
     return RagService(runtime, options=options)
 

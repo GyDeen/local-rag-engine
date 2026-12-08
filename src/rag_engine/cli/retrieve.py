@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from rag_engine.cli.errors import run_cli
+from rag_engine.cli.model_arguments import add_model_arguments
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, OLLAMA_MODEL
 from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
 from rag_engine.engine.rerank.llm_reranker.pipeline import MAX_SEARCH_ROUNDS
@@ -12,12 +13,9 @@ from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.logging_config import configure_logging
 from rag_engine.settings import (
     DEFAULT_COLLECTION_NAME,
-    DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_DATABASE_BACKEND,
     DEFAULT_DATABASE_PATH,
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_FILE_LIMIT,
-    RERANKERS,
 )
 
 
@@ -42,26 +40,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_COLLECTION_NAME,
         help="Vector collection or index name.",
     )
-    parser.add_argument(
-        "--embedding-model",
-        default=DEFAULT_EMBEDDING_MODEL,
-        help="Sentence Transformers model used when the collection was indexed.",
-    )
-    parser.add_argument(
-        "--reranker",
-        choices=RERANKERS,
-        default="cross_encoder",
-        help=(
-            "Reranking is part of retrieval: it selects the returned evidence "
-            "(default: cross_encoder, a local single-pass ranker). 'none' "
-            "disables reranking and keeps vector order."
-        ),
-    )
-    parser.add_argument(
-        "--cross-encoder-model",
-        default=DEFAULT_CROSS_ENCODER_MODEL,
-        help="Cross-encoder used by --reranker cross_encoder.",
-    )
+    add_model_arguments(parser)
     parser.add_argument("--model", default=OLLAMA_MODEL)
     parser.add_argument("--host", default=OLLAMA_HOST)
     parser.add_argument(
@@ -113,6 +92,8 @@ def _chunk_to_evaluation_result(chunk: Chunk) -> dict[str, object]:
         "section": chunk.section,
         "start_offset": chunk.start_offset,
         "end_offset": chunk.end_offset,
+        "token_count": chunk.token_count,
+        **({"table_context": chunk.table_context} if chunk.table_context else {}),
         "metadata": chunk.metadata,
     }
 

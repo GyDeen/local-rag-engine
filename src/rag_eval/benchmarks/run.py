@@ -13,6 +13,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 
 from rag_engine.cli.errors import run_cli
+from rag_engine.cli.model_arguments import add_model_arguments
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST
 from rag_engine.exceptions import GenerationError
 from rag_engine.logging_config import configure_logging
@@ -23,7 +24,6 @@ from rag_engine.serving.concurrency.retrieval import (
     RetrievalPool,
 )
 from rag_engine.settings import (
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_EVIDENCE_CHAR_BUDGET,
     DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
     DEFAULT_FILE_LIMIT,
@@ -157,8 +157,9 @@ def main() -> int:
     parser.add_argument("--docs-root", type=Path, help="Normalized application corpus")
     parser.add_argument("--database-path", type=Path)
     parser.add_argument("--collection", default="benchmark")
-    parser.add_argument("--embedding-model", default=DEFAULT_EMBEDDING_MODEL)
-    parser.add_argument("--reranker", choices=("none", "cross_encoder"), default="none")
+    add_model_arguments(
+        parser, rerankers=("none", "cross_encoder"), default_reranker="none"
+    )
     parser.add_argument("--chunk-limit", type=int, default=50)
     parser.add_argument("--file-limit", type=int, default=DEFAULT_FILE_LIMIT)
     parser.add_argument("--evidence-rank-limit", type=int)
@@ -219,6 +220,7 @@ def main() -> int:
             collection=args.collection,
             embedding_model=args.embedding_model,
             reranker=args.reranker,
+            cross_encoder_model=args.cross_encoder_model,
             file_limit=args.file_limit,
         ),
         RetrievalOptions(
