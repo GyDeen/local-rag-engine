@@ -34,21 +34,21 @@ The matched runs use exact cosine. With the manual unknown, they keep the highes
 
 | Corpus | Manual | Candidates | Dense | MiniLM CE | Qwen 0.6B | Dense + MiniLM CE | Dense + Qwen 0.6B | Original CE |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| Curated 3 manuals | Unknown | 50 or 100 | 67/90 | 69/90 | **70/90** | 68/90 | 69/90 | — |
-| Curated 3 manuals | Supplied | 50 or 100 | 71/90 | 76/90 | 70/90 | **77/90** | 74/90 | — |
-| Full 20 manuals | Unknown | 50 | 392/594 | 407/594 | **411/594** | 404/594 | 406/594 | 437/594 |
-| Full 20 manuals | Unknown | 100 | 392/594 | 407/594 | **411/594** | 405/594 | 406/594 | — |
-| Full 20 manuals | Supplied | 50 | 446/594 | 459/594 | 446/594 | 471/594 | **472/594** | 474/594 |
-| Full 20 manuals | Supplied | 100 | 446/594 | 459/594 | 446/594 | 471/594 | **472/594** | — |
+| Curated 3 manuals | Unknown | 50 or 100 | 67/90 (74.4%) | 69/90 (76.7%) | **70/90 (77.8%)** | 68/90 (75.6%) | 69/90 (76.7%) | — |
+| Curated 3 manuals | Supplied | 50 or 100 | 71/90 (78.9%) | 76/90 (84.4%) | 70/90 (77.8%) | **77/90 (85.6%)** | 74/90 (82.2%) | — |
+| Full 20 manuals | Unknown | 50 | 392/594 (66.0%) | 407/594 (68.5%) | **411/594 (69.2%)** | 404/594 (68.0%) | 406/594 (68.4%) | 437/594 (73.6%) |
+| Full 20 manuals | Unknown | 100 | 392/594 (66.0%) | 407/594 (68.5%) | **411/594 (69.2%)** | 405/594 (68.2%) | 406/594 (68.4%) | — |
+| Full 20 manuals | Supplied | 50 | 446/594 (75.1%) | 459/594 (77.3%) | 446/594 (75.1%) | 471/594 (79.3%) | **472/594 (79.5%)** | 474/594 (79.8%) |
+| Full 20 manuals | Supplied | 100 | 446/594 (75.1%) | 459/594 (77.3%) | 446/594 (75.1%) | 471/594 (79.3%) | **472/594 (79.5%)** | — |
 
 **Saved BGE-M3 dense and original cross-encoder page ranks**
 
 | Manual | Ranking | Page Recall@1 | Recall@3 | Recall@5 | MRR@10 |
 |---|---|---:|---:|---:|---:|
-| Unknown | Dense | 392/594 | 508/594 | 539/594 | 0.7667 |
-| Unknown | MiniLM CE | 437/594 | 538/594 | 557/594 | 0.8235 |
-| Supplied | Dense | 446/594 | 562/594 | 579/594 | 0.8502 |
-| Supplied | MiniLM CE | 474/594 | 563/594 | 576/594 | 0.8748 |
+| Unknown | Dense | 392/594 (66.0%) | 508/594 (85.5%) | 539/594 (90.7%) | 0.7667 |
+| Unknown | MiniLM CE | 437/594 (73.6%) | 538/594 (90.6%) | 557/594 (93.8%) | 0.8235 |
+| Supplied | Dense | 446/594 (75.1%) | 562/594 (94.6%) | 579/594 (97.5%) | 0.8502 |
+| Supplied | MiniLM CE | 474/594 (79.8%) | 563/594 (94.8%) | 576/594 (97.0%) | 0.8748 |
 
 ## Hybrid search weight sweep · page-bounded BGE-M3 · manual unknown
 
@@ -58,16 +58,16 @@ The MiniLM cross-encoder used a 512-token input cap for this benchmark. The weig
 
 | Stage 1 | Ranking | Stage 1 weight | Page Recall@1 | Page Recall@3 | Page Recall@5 | Page MRR@10 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Dense only | Stage 1 | — | 392/594 (66.0%) | 508/594 | 539/594 | 0.7667 |
-| Hybrid RRF | Stage 1 | — | 408/594 (68.7%) | 525/594 | 551/594 | 0.7944 |
-| Dense only | MiniLM cross-encoder | — | 437/594 (73.6%) | 538/594 | 557/594 | 0.8235 |
-| Hybrid RRF | MiniLM cross-encoder | 0 | 438/594 (73.7%) | 540/594 | 561/594 | 0.8258 |
-| Hybrid RRF | MiniLM cross-encoder | 0.05 | 439/594 (73.9%) | 542/594 | 563/594 | 0.8298 |
-| Hybrid RRF | MiniLM cross-encoder | 0.15 | **442/594 (74.4%)** | 540/594 | 562/594 | 0.8336 |
-| Hybrid RRF | MiniLM cross-encoder | 0.3 | 439/594 (73.9%) | 540/594 | 563/594 | 0.8319 |
-| Hybrid RRF | MiniLM cross-encoder | 0.5 | **442/594 (74.4%)** | 539/594 | 565/594 | 0.8334 |
-| Hybrid RRF | MiniLM cross-encoder | 0.75 | 438/594 (73.7%) | 539/594 | 561/594 | 0.8289 |
-| Hybrid RRF | MiniLM cross-encoder | 1 | 408/594 (68.7%) | 525/594 | 551/594 | 0.7944 |
+| Dense only | Stage 1 | — | 392/594 (66.0%) | 508/594 (85.5%) | 539/594 (90.7%) | 0.7667 |
+| Hybrid RRF | Stage 1 | — | 408/594 (68.7%) | 525/594 (88.4%) | 551/594 (92.8%) | 0.7944 |
+| Dense only | MiniLM cross-encoder | — | 437/594 (73.6%) | 538/594 (90.6%) | 557/594 (93.8%) | 0.8235 |
+| Hybrid RRF | MiniLM cross-encoder | 0 | 438/594 (73.7%) | 540/594 (90.9%) | 561/594 (94.4%) | 0.8258 |
+| Hybrid RRF | MiniLM cross-encoder | 0.05 | 439/594 (73.9%) | 542/594 (91.2%) | 563/594 (94.8%) | 0.8298 |
+| Hybrid RRF | MiniLM cross-encoder | 0.15 | **442/594 (74.4%)** | 540/594 (90.9%) | 562/594 (94.6%) | 0.8336 |
+| Hybrid RRF | MiniLM cross-encoder | 0.3 | 439/594 (73.9%) | 540/594 (90.9%) | 563/594 (94.8%) | 0.8319 |
+| Hybrid RRF | MiniLM cross-encoder | 0.5 | **442/594 (74.4%)** | 539/594 (90.7%) | 565/594 (95.1%) | 0.8334 |
+| Hybrid RRF | MiniLM cross-encoder | 0.75 | 438/594 (73.7%) | 539/594 (90.7%) | 561/594 (94.4%) | 0.8289 |
+| Hybrid RRF | MiniLM cross-encoder | 1 | 408/594 (68.7%) | 525/594 (88.4%) | 551/594 (92.8%) | 0.7944 |
 
 The correct page was in the shortlist for 587/594 dense queries (98.8%) and 590/594 hybrid queries (99.3%). Warm Stage 1 median latency was 12.1 ms for dense and 25.5 ms for hybrid, timed before reranking with query embeddings already available.
 
@@ -79,12 +79,12 @@ Fusion averages the models’ per-query min-max scores, using MiniLM logits and 
 
 | Ranking | Stage 1 weight | Page Recall@1 | Page Recall@3 | Page Recall@5 | Page MRR@10 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Hybrid RRF (Stage 1) | — | 408/594 (68.7%) | 444/594 | 454/594 | 0.7203 |
-| MiniLM cross-encoder | 0 | 423/594 (71.2%) | 453/594 | 455/594 | 0.7360 |
-| Qwen3-Reranker-0.6B | 0 | 421/594 (70.9%) | 455/594 | 456/594 | 0.7350 |
-| MiniLM + Qwen 0.6B | 0 | 427/594 (71.9%) | 454/594 | 456/594 | 0.7416 |
-| MiniLM + Qwen 0.6B | 0.15 | **429/594 (72.2%)** | 455/594 | 456/594 | 0.7434 |
-| MiniLM + Qwen 0.6B | 0.50 | 426/594 (71.7%) | 455/594 | 456/594 | 0.7400 |
+| Hybrid RRF (Stage 1) | — | 408/594 (68.7%) | 444/594 (74.7%) | 454/594 (76.4%) | 0.7203 |
+| MiniLM cross-encoder | 0 | 423/594 (71.2%) | 453/594 (76.3%) | 455/594 (76.6%) | 0.7360 |
+| Qwen3-Reranker-0.6B | 0 | 421/594 (70.9%) | 455/594 (76.6%) | 456/594 (76.8%) | 0.7350 |
+| MiniLM + Qwen 0.6B | 0 | 427/594 (71.9%) | 454/594 (76.4%) | 456/594 (76.8%) | 0.7416 |
+| MiniLM + Qwen 0.6B | 0.15 | **429/594 (72.2%)** | 455/594 (76.6%) | 456/594 (76.8%) | 0.7434 |
+| MiniLM + Qwen 0.6B | 0.50 | 426/594 (71.7%) | 455/594 (76.6%) | 456/594 (76.8%) | 0.7400 |
 
 ## Hybrid RRF · top 50 chunks · Qwen and MiniLM fusion
 
@@ -94,12 +94,12 @@ Fusion averages the models’ per-query min-max scores, using MiniLM logits and 
 
 | Ranking | Stage 1 weight | Page Recall@1 | Page Recall@3 | Page Recall@5 | Page MRR@10 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Hybrid RRF (Stage 1) | — | 408/594 (68.7%) | 525/594 | 551/594 | 0.7944 |
-| MiniLM cross-encoder | 0 | 438/594 (73.7%) | 540/594 | 561/594 | 0.8258 |
-| Qwen3-Reranker-0.6B | 0 | 419/594 (70.5%) | 547/594 | 572/594 | 0.8163 |
-| MiniLM + Qwen 0.6B | 0 | 450/594 (75.8%) | 549/594 | 571/594 | 0.8459 |
-| MiniLM + Qwen 0.6B | 0.15 | **453/594 (76.3%)** | 550/594 | 574/594 | 0.8495 |
-| MiniLM + Qwen 0.6B | 0.50 | 450/594 (75.8%) | 546/594 | 572/594 | 0.8445 |
+| Hybrid RRF (Stage 1) | — | 408/594 (68.7%) | 525/594 (88.4%) | 551/594 (92.8%) | 0.7944 |
+| MiniLM cross-encoder | 0 | 438/594 (73.7%) | 540/594 (90.9%) | 561/594 (94.4%) | 0.8258 |
+| Qwen3-Reranker-0.6B | 0 | 419/594 (70.5%) | 547/594 (92.1%) | 572/594 (96.3%) | 0.8163 |
+| MiniLM + Qwen 0.6B | 0 | 450/594 (75.8%) | 549/594 (92.4%) | 571/594 (96.1%) | 0.8459 |
+| MiniLM + Qwen 0.6B | 0.15 | **453/594 (76.3%)** | 550/594 (92.6%) | 574/594 (96.6%) | 0.8495 |
+| MiniLM + Qwen 0.6B | 0.50 | 450/594 (75.8%) | 546/594 (91.9%) | 572/594 (96.3%) | 0.8445 |
 
 ## Page-bounded Markdown · Qwen 4B embedder · no embedding truncation
 
@@ -107,7 +107,7 @@ Same page-bounded chunk text, full 20-manual corpus, plain queries without a ret
 
 | Manual | Ranking | Page Recall@1 | Recall@3 | Recall@5 | MRR@10 |
 |---|---|---:|---:|---:|---:|
-| Unknown | Dense | 368/594 | 499/594 | 526/594 | 0.7352 |
-| Unknown | MiniLM CE | 439/594 | 540/594 | 556/594 | 0.8248 |
-| Supplied | Dense | 429/594 | 548/594 | 573/594 | 0.8247 |
-| Supplied | MiniLM CE | 474/594 | 564/594 | 577/594 | 0.8763 |
+| Unknown | Dense | 368/594 (62.0%) | 499/594 (84.0%) | 526/594 (88.6%) | 0.7352 |
+| Unknown | MiniLM CE | 439/594 (73.9%) | 540/594 (90.9%) | 556/594 (93.6%) | 0.8248 |
+| Supplied | Dense | 429/594 (72.2%) | 548/594 (92.3%) | 573/594 (96.5%) | 0.8247 |
+| Supplied | MiniLM CE | 474/594 (79.8%) | 564/594 (94.9%) | 577/594 (97.1%) | 0.8763 |

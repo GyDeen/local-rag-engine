@@ -21,15 +21,17 @@ Matched runs use BGE-M3 + BM25, followed by ModernBERT on the same top 25 candid
 
 | Corpus group | Benchmark and scope | Hit@1 | Hit@3 | nDCG@10 |
 |---|---|---:|---:|---:|
-| Long manuals | TechManualQA · 594 queries, manual unknown | 408 → 495 | 525 → 561 | — |
-| Short documents | IBM TechQA · 160 queries, 496 articles | 136 → 114 | 152 → 144 | — |
-| Short documents | BEIR NFCorpus · 323 queries, 3,633 documents | 155 → 142 | 208 → 195 | 0.3430 → 0.3371 |
+| Long manuals | TechManualQA · 594 queries, manual unknown | 408 (68.7%) → 495 (83.3%) | 525 (88.4%) → 561 (94.4%) | — |
+| Long manuals | PM209 · 3,925 queries, manual unknown | 2,133 (54.3%) → 2,768 (70.5%) | 2,903 (74.0%) → 3,326 (84.7%) | — |
+| Short documents | IBM TechQA · 160 queries, 496 articles | 136 (85.0%) → 114 (71.2%) | 152 (95.0%) → 144 (90.0%) | — |
+| Short documents | BEIR NFCorpus · 323 queries, 3,633 documents | 155 (48.0%) → 142 (44.0%) | 208 (64.4%) → 195 (60.4%) | 0.3430 → 0.3371 |
 
 ## Detailed results
 
 | Corpus group | Benchmark | Current setups | Legacy setups |
 |---|---|---|---|
 | Long manuals | TechManualQA | [Current](long-manuals/current/techmanualqa.md) | [Legacy](long-manuals/legacy/techmanualqa.md) |
+| Long manuals | PM209 · held-out transfer | [Current](long-manuals/current/pm209.md) | — |
 | Short documents | IBM TechQA | [Current](short-documents/current/techqa.md) | [Legacy](short-documents/legacy/techqa.md) |
 | Short documents | BEIR NFCorpus | [Current](short-documents/current/nfcorpus.md) | — |
 | Section retrieval | LinuxCNC | — | [Legacy](section-retrieval/legacy/linuxcnc.md) |
