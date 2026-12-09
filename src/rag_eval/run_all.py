@@ -9,7 +9,7 @@ from rag_engine.cli.errors import run_cli
 from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
 from rag_engine.logging_config import configure_logging
 from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
-from rag_engine.serving.answers import answer_question
+from rag_engine.serving.answers import answer_evidence_fits, answer_question
 from rag_eval import judge_results
 from rag_eval.cases import load_question_cases, reference_answers
 from rag_eval.config import EvaluationConfig, load_config
@@ -122,7 +122,12 @@ def _generate_and_judge(
 
     for position, case in enumerate(cases, start=1):
         identifier, question = case["id"], case["question"]
-        response = service.ask(question)
+        response = service.ask(
+            question,
+            evidence_fits=answer_evidence_fits(
+                question, generation.model, generation.context_length
+            ),
+        )
         generated = answer_question(
             question,
             response["evidence"],

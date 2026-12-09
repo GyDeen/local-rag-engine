@@ -70,3 +70,22 @@ requests or use the [OpenAPI schema](http://localhost:8000/openapi.json) for
 client integration.
 
 [Service setup](SETUP.md) · [Document ingestion](docs/ingestion.md) · [Example corpus](examples/README.md) · [Benchmark guide](docs/benchmarks.md)
+
+### Generation evidence
+
+Answer generation expands outward from the highest-ranked chunk using the index's
+document-local chunk IDs. Passages appear in source order, keep their section and
+citation IDs, and omit overlapping text. The prompt budget includes the question,
+instructions, passage labels, request context, 32 tokens for chat formatting, and
+an answer allowance of one eighth of the window capped at 1,024 tokens.
+An oversized passage contributes the portion closest to the anchor.
+
+The HTTP answer endpoint uses an 8,192-token window by default
+(`RAG_GENERATION_CONTEXT_LENGTH`). The answer CLI accepts `--context-length`.
+Set `RAG_GENERATION_TOKENIZER` to a matching local tokenizer.json. For Qwen3 the
+engine also checks the local Qwen3 embedding model cache for its shared vocabulary.
+Without a local tokenizer it budgets one token per UTF-8 byte of message content.
+
+To measure the expanded evidence without running generation, pass
+`--generation-context-length 1024` to `rag_eval.benchmarks.run`. Omitting the
+option in retrieval-only runs retains the existing section-stitching benchmark.

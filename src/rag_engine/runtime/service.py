@@ -2,6 +2,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from rag_engine.engine.rerank.candidate import RerankCandidate
 from rag_engine.engine.rerank.llm_reranker.pipeline import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_POOL_CHAR_BUDGET,
@@ -9,6 +10,7 @@ from rag_engine.engine.rerank.llm_reranker.pipeline import (
     DEFAULT_SUPPLEMENT_LIMIT,
     MAX_SEARCH_ROUNDS,
 )
+from rag_engine.engine.retrieve.locality import EvidenceFits
 from rag_engine.engine.retrieve.pipeline import RetrievalResult, retrieve_evidence
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.settings import (
@@ -21,10 +23,10 @@ from rag_engine.settings import (
 from .resources import RagRuntime
 
 
-def question_result(question: str, retrieval: RetrievalResult) -> dict[str, Any]:
+def format_passages(candidates: list[RerankCandidate]) -> list[dict[str, Any]]:
     """Prepare ranked passages with stable citation IDs for the current question."""
     evidence = []
-    for index, candidate in enumerate(retrieval.evidence, 1):
+    for index, candidate in enumerate(candidates, 1):
         metadata = candidate.chunk.metadata
         evidence.append(
             {
@@ -39,10 +41,14 @@ def question_result(question: str, retrieval: RetrievalResult) -> dict[str, Any]
                 "chunk_ids": list(candidate.all_chunk_ids()),
             }
         )
+    return evidence
+
+
+def question_result(question: str, retrieval: RetrievalResult) -> dict[str, Any]:
     return {
         "question": question,
         "retrieval": retrieval.as_dict(),
-        "evidence": evidence,
+        "evidence": format_passages(retrieval.evidence),
         "answer": None,
         "status": None,
     }
@@ -106,12 +112,17 @@ class RagService:
             )
 
     def retrieve_question(
-        self, question: str, *, filters: SearchFilters | None = None
+        self,
+        question: str,
+        *,
+        filters: SearchFilters | None = None,
+        evidence_fits: EvidenceFits | None = None,
     ) -> RetrievalResult:
         """Search indexed documentation for the caller's question."""
         return retrieve_evidence(
             query_text=question,
             filters=filters,
+            evidence_fits=evidence_fits,
             embedder=self.runtime.embedder,
             database=self.runtime.database,
             reranker=self.runtime.reranker,
@@ -125,8 +136,12 @@ class RagService:
         question: str,
         *,
         filters: SearchFilters | None = None,
+        evidence_fits: EvidenceFits | None = None,
     ) -> dict:
         """The document retrieval path shared by HTTP requests and evaluation."""
         return question_result(
-            question, self.retrieve_question(question, filters=filters)
+            question,
+            self.retrieve_question(
+                question, filters=filters, evidence_fits=evidence_fits
+            ),
         )

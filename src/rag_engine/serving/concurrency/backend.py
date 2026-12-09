@@ -16,7 +16,7 @@ from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import GenerationError, ModelResponseError
 from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
-from rag_engine.serving.answers import answer_question
+from rag_engine.serving.answers import answer_evidence_fits, answer_question
 from rag_engine.serving.backend import (
     BackendHealth,
     ServiceBusyError,
@@ -51,6 +51,7 @@ class GenerationBackend:
         self.service = service
         self._model = model
         self._host = host
+        self._context_length = int(os.getenv("RAG_GENERATION_CONTEXT_LENGTH", "8192"))
         self._generation = None if retrieval_only else GenerationPool(options=options)
         self._retrieval = RetrievalPool(retrieval_options)
         self._requests: set[asyncio.Task[Any]] = set()
@@ -88,8 +89,13 @@ class GenerationBackend:
         """Retrieve from the supplied question and optionally generate an answer."""
         with self._track_request():
             try:
+                options = {}
+                if generate and self._generation is not None:
+                    options["evidence_fits"] = answer_evidence_fits(
+                        question, self._model, self._context_length, context
+                    )
                 result = await self._retrieval.run_call(
-                    partial(self.service.ask, question, filters=filters)
+                    partial(self.service.ask, question, filters=filters, **options)
                 )
             except WorkerBusyError as error:
                 raise ServiceBusyError(str(error)) from error
@@ -115,6 +121,7 @@ class GenerationBackend:
             model=self._model,
             host=self._host,
             context=context,
+            context_length=self._context_length,
         )
         with self._generation_errors():
             if not result["evidence"]:
