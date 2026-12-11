@@ -66,9 +66,11 @@ def expand_local(
                 or neighbor.document_id != prefix
                 or neighbor.source_path != chunk.source_path
                 or not all(
-                    value in field
-                    if isinstance(field := neighbor.metadata.get(key), list)
-                    else value == field
+                    (
+                        value in field
+                        if isinstance(field := neighbor.metadata.get(key), list)
+                        else value == field
+                    )
                     for key, value in filters.active_fields()
                 )
             ):
