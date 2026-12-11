@@ -18,7 +18,7 @@ from rag_engine.engine.llm.llm_callers import OLLAMA_HOST
 from rag_engine.exceptions import GenerationError
 from rag_engine.logging_config import configure_logging
 from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
-from rag_engine.serving.answers import answer_question
+from rag_engine.serving.answers import answer_evidence_fits, answer_question
 from rag_engine.serving.concurrency.retrieval import (
     ConcurrencyRetrievalConfig,
     RetrievalPool,
@@ -27,6 +27,7 @@ from rag_engine.settings import (
     DEFAULT_EVIDENCE_CHAR_BUDGET,
     DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
     DEFAULT_FILE_LIMIT,
+    DEFAULT_OLLAMA_MODEL,
 )
 from rag_eval import DEFAULT_EVALUATION_K
 from rag_eval.cases import load_question_cases
@@ -180,6 +181,11 @@ def main() -> int:
         help="Scoring cutoff for ranked evidence and answer citations (default: %(default)s)",
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--generation-context-length",
+        type=int,
+        help="Pack local evidence for this generation window, including in retrieval-only runs.",
+    )
     parser.add_argument("--model", help="Omit to measure retrieval only")
     parser.add_argument(
         "--cosine",
@@ -231,8 +237,30 @@ def main() -> int:
             evidence_rank_limit=args.evidence_rank_limit,
         ),
     )
+    if (
+        args.generation_context_length is not None
+        and args.generation_context_length < 1
+    ):
+        parser.error("--generation-context-length must be positive")
+    window = args.generation_context_length or 8192
+
+    def retrieve_for_generation(question):
+        return service.ask(
+            question,
+            evidence_fits=answer_evidence_fits(
+                question, args.model or DEFAULT_OLLAMA_MODEL, window
+            ),
+        )
+
+    retrieve = (
+        retrieve_for_generation
+        if args.model or args.generation_context_length
+        else service.ask
+    )
     generate = (
-        partial(answer_question, model=args.model, host=args.host)
+        partial(
+            answer_question, model=args.model, host=args.host, context_length=window
+        )
         if args.model
         else None
     )
@@ -241,7 +269,7 @@ def main() -> int:
         results, timing = asyncio.run(
             _run_retrieval_cases(
                 cases,
-                service.ask,
+                retrieve,
                 workers=args.retrieval_workers,
                 concurrent_requests=args.concurrent_requests,
                 k=args.k,
@@ -249,7 +277,7 @@ def main() -> int:
         )
     else:
         results = [
-            _run_case(case, service.ask, generate, evaluation_embedder, k=args.k)
+            _run_case(case, retrieve, generate, evaluation_embedder, k=args.k)
             for case in cases
         ]
         timing = None
