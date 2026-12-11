@@ -53,8 +53,10 @@ def build_rerank_candidates(
 ) -> list[RerankCandidate]:
     """Wrap retrieved chunks with their stored text and evidence metadata."""
     return [
-        chunk
-        if isinstance(chunk, RerankCandidate)
-        else RerankCandidate(chunk=chunk, text=chunk.text)
+        (
+            chunk
+            if isinstance(chunk, RerankCandidate)
+            else RerankCandidate(chunk=chunk, text=chunk.text)
+        )
         for chunk in chunks
     ]
