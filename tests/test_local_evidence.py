@@ -23,9 +23,7 @@ def chunk(index, text, start):
 
 def expand(chunks, anchor, fits, filters=SearchFilters()):
     lookup = {c.chunk_id: c for c in chunks}
-    return expand_local(
-        RerankCandidate(anchor, anchor.text), lookup.get, fits, filters, "."
-    )
+    return expand_local(RerankCandidate(anchor, anchor.text), lookup.get, fits, filters)
 
 
 def test_index_neighbors_outside_shortlist_overlap_and_legacy_counts():
@@ -78,15 +76,15 @@ def test_budget_includes_unicode_prompt_and_generation_reserve(monkeypatch):
     assert not fits("界" * 300)
 
 
-def test_generation_selects_reranked_anchor_and_fetches_unretrieved_neighbors(tmp_path):
+def test_generation_selects_reranked_anchor_and_fetches_unretrieved_neighbors():
     from unittest.mock import Mock
 
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
-    from rag_engine.engine.vector_store.base import VectorDatabaseAdapter
+    from rag_engine.engine.vector_store.base import ChunkStore
 
     chunks = [chunk(i, str(i), i) for i in range(4)]
-    database = Mock(spec=VectorDatabaseAdapter)
-    database.similarity_search.return_value = [chunks[3], chunks[1]]
+    database = Mock(spec=ChunkStore)
+    database.search.return_value = [chunks[3], chunks[1]]
     database.get_chunk_by_id.side_effect = {c.chunk_id: c for c in chunks}.get
     strategy = Mock()
     strategy.rerank.side_effect = lambda question, pool: list(reversed(pool))
@@ -95,7 +93,6 @@ def test_generation_selects_reranked_anchor_and_fetches_unretrieved_neighbors(tm
         embedder=Mock(),
         database=database,
         rerank_strategy=strategy,
-        docs_root=tmp_path,
         file_limit=1,
         evidence_fits=lambda evidence: len(evidence) <= 3,
     )
@@ -103,4 +100,16 @@ def test_generation_selects_reranked_anchor_and_fetches_unretrieved_neighbors(tm
         "manual#0",
         "manual#1",
         "manual#2",
+    ]
+
+
+def test_expansion_preserves_table_headers_when_removing_source_overlap():
+    left = replace(chunk(0, "abc", 0), table_context="Left column: ")
+    anchor = chunk(1, "cde", 2)
+    right = replace(chunk(2, "efg", 4), table_context="Right column: ")
+    result = expand([left, anchor, right], anchor, lambda _: True)
+    assert [item.text for item in result] == [
+        "Left column: ab",
+        "cde",
+        "Right column: fg",
     ]

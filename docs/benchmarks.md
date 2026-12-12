@@ -1,6 +1,8 @@
 # Public data benchmarks through the application
 
-Each row of `cases.jsonl` supplies a `question` to `RagService.ask()`. Optional generation receives that question and the
+TechManualQA searches for a page inside long, product-focused manuals. IBM TechQA and BEIR NFCorpus search across shorter documents whose topics can overlap. TechQA labels a support article for each answerable question. NFCorpus can grade multiple studies as relevant to one query. See the [corpus comparison and results](benchmark-results/README.md#corpus-structure). NFCorpus uses BEIR’s corpus, queries and relevance judgments with a separate ranking evaluator.
+
+For the application benchmarks below, each row of `cases.jsonl` supplies a `question` to `RagService.ask()`. Optional generation receives that question and the
 retrieved evidence. Expected answers, manual identities,
 reference pages, and procedure steps remain evaluator-only.
 For a retrieval batch without labels, each line needs only a `question` string.
@@ -57,7 +59,7 @@ python -m rag_eval.benchmarks.run "$dataset" --cases "$raw/cases.jsonl" \
 ```
 
 For interactive questions, [serve the index with FastAPI](../SETUP.md#serve-your-own-documents)
-and set `RAG_RERANKER=none` to match the benchmark's default vector ranking.
+and set `RAG_RERANKER=none` to use the same hybrid search order as this example.
 Pass `--reranker cross_encoder --cross-encoder-model MODEL_OR_PATH` to both
 indexing and evaluation to include the selected reranker's tokenizer at build
 time. The evaluator also accepts `--chunk-limit`, `--file-limit`,
@@ -106,8 +108,9 @@ additional documents and questions held out from implementation choices.
 
 ## Retrieval through the shared application
 
-The [local data guide](../data/README.md) maps each report to its normalized
-documents, index, and labels.
+See the [retrieval baseline](benchmark-results/README.md#retrieval-baseline) for the
+controlled comparisons of hybrid search and reranking. The runs below measure
+coverage in evidence returned by the application.
 
 The TechQA run covered all 910 rows in NVIDIA's release, including 300 marked
 unanswerable. The LinuxCNC run covered all 10 locally authored questions across

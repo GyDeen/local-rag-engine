@@ -84,6 +84,7 @@ def _generate_and_judge(
         embedding_model=generation.embedding_model,
         reranker=generation.reranker,
         cross_encoder_model=generation.cross_encoder_model,
+        dense_weight=generation.dense_weight,
         llm_caller=llm_caller,
         file_limit=generation.file_limit,
         database_backend=generation.database_backend,
@@ -108,6 +109,7 @@ def _generate_and_judge(
         runtime,
         options=RetrievalOptions(
             chunk_limit=generation.chunk_limit,
+            hybrid_search=generation.hybrid_search,
             llm_chunk_limit=generation.llm_chunk_limit,
             max_rounds=generation.max_rounds,
             evidence_char_budget=generation.evidence_char_budget,

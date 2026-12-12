@@ -5,6 +5,7 @@ import os
 
 from rag_engine.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
+    DEFAULT_DENSE_WEIGHT,
     DEFAULT_EMBEDDING_MODEL,
     RERANKERS,
 )
@@ -44,4 +45,22 @@ def add_model_arguments(
         "--cross-encoder-model",
         default=os.getenv("RAG_CROSS_ENCODER_MODEL") or DEFAULT_CROSS_ENCODER_MODEL,
         help="Model for cross_encoder. Overrides RAG_CROSS_ENCODER_MODEL.",
+    )
+
+
+def add_retrieval_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--dense-weight",
+        type=float,
+        default=os.getenv("RAG_DENSE_WEIGHT") or DEFAULT_DENSE_WEIGHT,
+        help=(
+            "Hybrid Stage 1 score weight in cross-encoder reranking "
+            "(0–1; default 0.15)."
+        ),
+    )
+    parser.add_argument(
+        "--hybrid-search",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Combine BM25 and dense retrieval. Use --no-hybrid-search for dense only.",
     )

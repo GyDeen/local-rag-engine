@@ -5,10 +5,9 @@ as LLM-readable text, and builds document references from chunk metadata
 (never from model output).
 """
 
-from pathlib import Path
 from typing import Any, Dict, List
 
-from rag_engine.engine.vector_store.process_chunks import read_chunk_text
+from rag_engine.engine.vector_store.database_metadata_model import require_chunk_text
 
 UNKNOWN = "I don't know"
 
@@ -18,7 +17,6 @@ DOCUMENT_NAMES: dict[str, str] = {}
 
 def normalise_chunks(
     chunks: List[Dict[str, Any]],
-    docs_root: str | Path = "examples/docs",
 ) -> List[Dict[str, Any]]:
     """Map stored chunk dicts onto the LLM evidence format.
 
@@ -32,14 +30,7 @@ def normalise_chunks(
     for index, chunk in enumerate(chunks, start=1):
         source_path = [str(part) for part in chunk.get("source_path") or []]
         path = "/".join(source_path)
-        text = chunk.get("text")
-        if not text:
-            text = read_chunk_text(
-                docs_root=Path(docs_root),
-                source_path=source_path,
-                start_offset=int(chunk["start_offset"]),
-                end_offset=int(chunk["end_offset"]),
-            )
+        text = require_chunk_text(chunk.get("text"), str(chunk.get("chunk_id", path)))
 
         top_dir = source_path[0] if source_path else ""
         normalised.append(
