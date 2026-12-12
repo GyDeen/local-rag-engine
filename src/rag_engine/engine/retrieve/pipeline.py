@@ -28,6 +28,7 @@ from rag_engine.engine.rerank.llm_reranker.pipeline import (
     explore_evidence,
 )
 from rag_engine.engine.rerank.selection import stitch_evidence
+from rag_engine.engine.retrieve.locality import EvidenceFits, expand_local
 from rag_engine.engine.vector_store.base import ChunkSearch, search_index
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import RetrievalError
@@ -164,6 +165,7 @@ def retrieve_evidence(
     llm_supplement_limit: int = DEFAULT_SUPPLEMENT_LIMIT,
     llm_max_candidates: int = DEFAULT_MAX_CANDIDATES,
     filters: SearchFilters | None = None,
+    evidence_fits: EvidenceFits | None = None,
 ) -> RetrievalResult:
     """Retrieve and select evidence for a free-form question.
 
@@ -178,8 +180,9 @@ def retrieve_evidence(
     ``"none"``
         Keep the Stage 1 ranking without a second-stage model.
 
-    Whichever strategy orders the candidates, the same rule turns that order
-    into evidence: the chosen sections are completed from the candidate pool and
+    With evidence_fits, expand the first ranked chunk from its index neighbors
+    until the generation prompt budget is exhausted. Otherwise, the chosen
+    sections are completed from the candidate pool and
     stitched into contiguous text, up to ``evidence_char_budget`` characters over
     at most ``file_limit`` files. When ``evidence_rank_limit`` is set, only the
     first N ordered chunks may contribute, including during section completion.
@@ -273,15 +276,30 @@ def retrieve_evidence(
             else:
                 ranked = rerank_strategy.rerank(prepared.query_text, pool)
 
-    return RetrievalResult(
-        evidence=stitch_evidence(
+    if evidence_fits is not None:
+        evidence = []
+        if ranked:
+            anchor = next(
+                (c for c in pool if c.chunk.chunk_id == ranked[0].chunk.chunk_id),
+                ranked[0],
+            )
+            evidence = expand_local(
+                anchor,
+                getattr(database, "get_chunk_by_id", None),
+                evidence_fits,
+                prepared.metadata_filter or SearchFilters(),
+            )
+    else:
+        evidence = stitch_evidence(
             ranked,
             pool,
             file_limit=file_limit,
             char_budget=evidence_char_budget,
             min_chunk_chars=evidence_min_chunk_chars,
             evidence_rank_limit=evidence_rank_limit,
-        ),
+        )
+    return RetrievalResult(
+        evidence=evidence,
         strategy=reranker,
         stop_reason=stop_reason,
         assessment=assessment,

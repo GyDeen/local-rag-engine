@@ -42,7 +42,7 @@ Chunks fit the 256-token embedding window with zero token overlap. The five-arti
 | 100 → 5 articles, one chunk each | Dense + Qwen 0.6B, 512 tokens, min-max | **134/160 (83.8%)** | — | — | 0.8859 | **105/158 (66.5%)** |
 | 100 → 5 articles, one chunk each | Dense + MiniLM CE + Qwen 0.6B, 256 tokens, z-score | 127/160 (79.4%) | — | — | 0.8575 | 99/158 (62.7%) |
 | 100 → 5 articles, one chunk each | Dense + MiniLM CE + Qwen 0.6B, 512 tokens, z-score or min-max | 133/160 (83.1%) | — | — | 0.8786 | 103/158 (65.2%) |
-| 100 (62.5%) → 5 (3.1%) articles, one chunk each | Z-score cascade, 512-token Qwen on 46 of 160 queries | 133/160 (83.1%) | — | — | 0.8781 | 103/158 (65.2%) |
+| 100 → 5 articles, one chunk each | Z-score cascade, 512-token Qwen on 46 of 160 queries | 133/160 (83.1%) | — | — | 0.8781 | 103/158 (65.2%) |
 | 50 or 100 → 10 articles, up to two chunks each | Dense + MiniLM CE, best of two | 126/160 (78.8%) | — | — | — | 102/158 (64.6%) |
 | 50 → 10 articles, up to two chunks each | Dense + GTE ModernBERT reranker, best of two | 120/160 (75.0%) | — | — | — | 97/158 (61.4%) |
 | 50 → 10 articles, up to two chunks each | Dense + Mixedbread DeBERTa reranker, best of two | 124/160 (77.5%) | — | — | — | 94/158 (59.5%) |

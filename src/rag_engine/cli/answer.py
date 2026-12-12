@@ -24,8 +24,12 @@ from rag_engine.cli.model_arguments import (
     add_model_arguments,
     add_retrieval_arguments,
 )
+from rag_engine.engine.llm.context import answer_reserve, prompt_fits
+from rag_engine.engine.llm.evidence import normalise_chunks
 from rag_engine.engine.llm.generation import build_ollama_final_answer, generate_answer
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, OLLAMA_MODEL, call_ollama_llm
+from rag_engine.engine.llm.prompts import SYSTEM_PROMPT, build_user_prompt
+from rag_engine.engine.rerank.candidate import to_stored
 from rag_engine.engine.rerank.factory import create_rerank_strategy
 from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
 from rag_engine.engine.rerank.llm_reranker.pipeline import MAX_SEARCH_ROUNDS
@@ -203,7 +207,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--evidence-rank-limit",
         type=int,
         default=None,
-        help="Only stitch the first N ranked chunks (default: no rank cutoff).",
+        help="Legacy selection option. Answer generation always expands from rank one.",
     )
     return parser.parse_args(argv)
 
@@ -245,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         model=arguments.model,
         host=arguments.host,
         context_length=arguments.context_length,
+        max_new_tokens=answer_reserve(arguments.context_length),
     )
     final_answer_fn = build_ollama_final_answer(ollama_caller)
 
@@ -263,7 +268,13 @@ def main(argv: list[str] | None = None) -> int:
         llm_caller=llm_caller,
         file_limit=arguments.limit,
     )
+    fits = prompt_fits(arguments.model, arguments.context_length, SYSTEM_PROMPT)
     retrieval = retrieve_evidence(
+        evidence_fits=lambda candidates: fits(
+            build_user_prompt(
+                arguments.question, normalise_chunks([to_stored(c) for c in candidates])
+            )
+        ),
         query_text=arguments.question,
         embedder=embedder,
         database=database,

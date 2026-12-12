@@ -296,6 +296,7 @@ class ChromaDatabaseAdapter(ChunkStore):
                 "end_offset": chunk.end_offset,
                 "text": chunk.text,
                 "token_count": chunk.token_count,
+                "table_context": chunk.table_context,
             }
         )
 
@@ -342,6 +343,7 @@ class ChromaDatabaseAdapter(ChunkStore):
             text=require_chunk_text(chunk_info.get("text"), chunk_id),
             metadata=dict(metadata),
             token_count=chunk_info.get("token_count"),
+            table_context=chunk_info.get("table_context", ""),
         )
 
 

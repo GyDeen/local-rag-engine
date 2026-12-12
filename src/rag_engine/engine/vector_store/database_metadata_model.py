@@ -42,6 +42,8 @@ class Chunk:
     metadata: dict[str, MetadataValue]
     text: str
     token_count: int | None = None
+    # Prepended for model input. Offsets and text describe the original source.
+    table_context: str = ""
 
 
 @dataclass(slots=True, frozen=True)

@@ -26,6 +26,16 @@ ModernBERT scored 494/594 at Page@1 with passage text alone. The section heading
 
 Ranks count distinct manual/page pairs. Heading comparisons use the indexed chunk heading and do not establish a PDF section boundary. The audit pairs each winner with the highest-scoring gold chunk, or an explicitly unscored example when gold was absent.
 
+### CPU reranking latency on the 25-chunk hybrid shortlist
+
+A warm timing sample used the same 12 TechManualQA questions, eight CPU threads, batch size 8, and one prefix per model. Timing covers tokenization and scoring after candidate construction.
+
+| Reranker | Prefix | Median per query | Observed range |
+|---|---|---:|---:|
+| MiniLM CE | Manual | 0.234 s | 0.151–0.297 s |
+| ModernBERT | Section | 1.442 s | 1.204–1.645 s |
+| DeBERTa | Manual | 13.561 s | 7.456–17.549 s |
+
 ## Page-bounded Markdown · BGE-M3 · no embedding truncation
 
 Chunks stay within a PDF page. The chunker targets 1,000 characters with up to 100 characters of page-local overlap. All chunks fit the BGE-M3 embedding window. Some Qwen prompts exceed its 512-token cap.
@@ -49,6 +59,40 @@ The matched runs use exact cosine. With the manual unknown, they keep the highes
 | Unknown | MiniLM CE | 437/594 (73.6%) | 538/594 (90.6%) | 557/594 (93.8%) | 0.8235 |
 | Supplied | Dense | 446/594 (75.1%) | 562/594 (94.6%) | 579/594 (97.5%) | 0.8502 |
 | Supplied | MiniLM CE | 474/594 (79.8%) | 563/594 (94.8%) | 576/594 (97.0%) | 0.8748 |
+
+### MiniLM reranking with section and manual metadata
+
+All four inputs use identical chunk shortlists from the existing 7,480-chunk BGE-M3 index. Dense retrieval uses exact cosine. Hybrid retrieval uses the top 50 dense and 50 BM25 hits with equal-weight RRF, then keeps the first 25 or 50 chunks. MiniLM alone orders each shortlist. The 594 audited questions cover 20 manuals. A hit requires the correct PDF and page.
+
+| Retrieval · manual · chunks | MiniLM input | Page@1 | Recall@3 | Recall@5 | Recall@10 | MRR@10 | Gained / lost at rank 1¹ |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Dense · unknown · 25 | Passage only | 437/594 (73.6%) | 537/594 (90.4%) | 556/594 (93.6%) | 569/594 (95.8%) | 0.8210 | — |
+| Dense · unknown · 25 | Section | 438/594 (73.7%) | 540/594 (90.9%) | 559/594 (94.1%) | 568/594 (95.6%) | 0.8232 | 5 / 4 |
+| Dense · unknown · 25 | Manual | 439/594 (73.9%) | 535/594 (90.1%) | 559/594 (94.1%) | 569/594 (95.8%) | 0.8233 | 12 / 10 |
+| Dense · unknown · 25 | Manual + section | 437/594 (73.6%) | 537/594 (90.4%) | 558/594 (93.9%) | 568/594 (95.6%) | 0.8216 | 13 / 13 |
+| Dense · supplied · 25 | Passage only | 474/594 (79.8%) | 564/594 (94.9%) | 576/594 (97.0%) | 587/594 (98.8%) | 0.8750 | — |
+| Dense · supplied · 25 | Section | 477/594 (80.3%) | 564/594 (94.9%) | 576/594 (97.0%) | 587/594 (98.8%) | 0.8792 | 5 / 2 |
+| Dense · supplied · 25 | Manual | 475/594 (80.0%) | 562/594 (94.6%) | 577/594 (97.1%) | 587/594 (98.8%) | 0.8761 | 11 / 10 |
+| Dense · supplied · 25 | Manual + section | 475/594 (80.0%) | 563/594 (94.8%) | 576/594 (97.0%) | 587/594 (98.8%) | 0.8769 | 12 / 11 |
+| Hybrid · unknown · 25 | Passage only | 438/594 (73.7%) | 540/594 (90.9%) | 562/594 (94.6%) | 579/594 (97.5%) | 0.8272 | — |
+| Hybrid · unknown · 25 | Section | 439/594 (73.9%) | 543/594 (91.4%) | 565/594 (95.1%) | 578/594 (97.3%) | 0.8290 | 5 / 4 |
+| Hybrid · unknown · 25 | Manual | 442/594 (74.4%) | 540/594 (90.9%) | 564/594 (94.9%) | 578/594 (97.3%) | 0.8311 | 13 / 9 |
+| Hybrid · unknown · 25 | Manual + section | 440/594 (74.1%) | 541/594 (91.1%) | 566/594 (95.3%) | 578/594 (97.3%) | 0.8293 | 13 / 11 |
+| Hybrid · unknown · 50 | Passage only | 438/594 (73.7%) | 540/594 (90.9%) | 561/594 (94.4%) | 575/594 (96.8%) | 0.8258 | — |
+| Hybrid · unknown · 50 | Section | 439/594 (73.9%) | 543/594 (91.4%) | 564/594 (94.9%) | 577/594 (97.1%) | 0.8282 | 5 / 4 |
+| Hybrid · unknown · 50 | Manual | 441/594 (74.2%) | 541/594 (91.1%) | 563/594 (94.8%) | 576/594 (97.0%) | 0.8297 | 14 / 11 |
+| Hybrid · unknown · 50 | Manual + section | 438/594 (73.7%) | 541/594 (91.1%) | 565/594 (95.1%) | 576/594 (97.0%) | 0.8268 | 13 / 13 |
+
+¹ Paired against passage-only MiniLM on the same questions. Manual titles and section paths come from each candidate. Duplicates and generic page labels are omitted. Prefixes count toward MiniLM’s 512-token window. For historical index pairs that already exceed it, the benchmark truncates the passage identically across modes. The runtime retains its strict overflow check.
+
+| Retrieval · manual · chunks | Gold page in shortlist | Oversized passage-only pairs | Questions with every pair within 512 | Page@1 on those questions (passage / section / manual / both) |
+|---|---:|---:|---:|---|
+| Dense · unknown · 25 | 578/594 (97.3%) | 270/14,850 (1.8%) | 394/594 (66.3%) | 298 / 297 / 298 / 295 |
+| Dense · supplied · 25 | 590/594 (99.3%) | 259/14,850 (1.7%) | 421/594 (70.9%) | 344 / 346 / 342 / 344 |
+| Hybrid · unknown · 25 | 587/594 (98.8%) | 267/14,850 (1.8%) | 384/594 (64.6%) | 288 / 289 / 291 / 289 |
+| Hybrid · unknown · 50 | 590/594 (99.3%) | 539/29,700 (1.8%) | 264/594 (44.4%) | 200 / 200 / 200 / 199 |
+
+On the 25-chunk hybrid shortlist, manual titles corrected 13 top pages and displaced 9. MRR@10 rose from 0.8272 to 0.8311. The correct manual ranked first on 546 questions in both runs. On the 25-chunk known-manual shortlist, section headings corrected 5 top pages and displaced 2. These small net gains support keeping metadata opt-in.
 
 ## Hybrid search weight sweep · page-bounded BGE-M3 · manual unknown
 

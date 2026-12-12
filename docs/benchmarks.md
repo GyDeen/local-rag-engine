@@ -108,8 +108,9 @@ additional documents and questions held out from implementation choices.
 
 ## Retrieval through the shared application
 
-The [local data guide](../data/README.md) maps each report to its normalized
-documents, index, and labels.
+See the [retrieval baseline](benchmark-results/README.md#retrieval-baseline) for the
+controlled comparisons of hybrid search and reranking. The runs below measure
+coverage in evidence returned by the application.
 
 The TechQA run covered all 910 rows in NVIDIA's release, including 300 marked
 unanswerable. The LinuxCNC run covered all 10 locally authored questions across

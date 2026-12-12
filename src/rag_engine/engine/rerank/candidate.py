@@ -43,6 +43,7 @@ def to_stored(candidate: RerankCandidate) -> dict[str, Any]:
     return {
         **asdict(candidate.chunk),
         "text": candidate.text,
+        "table_context": "",  # The rendered text already contains the table header.
         "truncated": candidate.truncated,
         "chunk_ids": list(candidate.all_chunk_ids()),
     }
@@ -56,7 +57,7 @@ def build_rerank_candidates(
         (
             chunk
             if isinstance(chunk, RerankCandidate)
-            else RerankCandidate(chunk=chunk, text=chunk.text)
+            else RerankCandidate(chunk=chunk, text=chunk.table_context + chunk.text)
         )
         for chunk in chunks
     ]
