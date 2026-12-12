@@ -30,10 +30,10 @@ def test_preparation_requires_question_text():
 
 
 def test_custom_values_create_explicit_database_filters():
-    from rag_engine.engine.vector_store.Chroma_API import ChromaVectorDatabase
+    from rag_engine.engine.vector_store.Chroma_API import ChromaDatabaseAdapter
 
     filters = SearchFilters({"product": "kettle", "retired": False})
-    assert ChromaVectorDatabase._extract_filters(filters) == {
+    assert ChromaDatabaseAdapter._extract_filters(filters) == {
         "$and": [
             {
                 "$or": [
@@ -50,8 +50,8 @@ def test_retrieval_passes_prepared_filters_directly_to_database():
     filters = SearchFilters({"machine_type": "MX7", "see_also": "G01"})
     embedder = Mock()
     embedder.encode.return_value.tolist.return_value = [1.0, 0.0]
-    database = Mock(spec=["similarity_search"])
-    database.similarity_search.return_value = []
+    database = Mock(spec=["search"])
+    database.search.return_value = []
 
     result = retrieve_evidence(
         query_text="Worker fault",
@@ -61,4 +61,4 @@ def test_retrieval_passes_prepared_filters_directly_to_database():
         filters=filters,
     )
     assert result.evidence == []
-    assert database.similarity_search.call_args.kwargs["filters"] is filters
+    assert database.search.call_args.kwargs["filters"] is filters

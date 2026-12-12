@@ -10,8 +10,8 @@ use those passages to generate a cited answer.
   The index preserves source references, including PDF page numbers when available.
 - **Structure-aware indexing** with token budgets for Markdown chunks and
   document metadata filters for searches such as product or revision.
-- **Evidence retrieval** using vector search, with optional cross-encoder
-  reranking or LLM-driven follow-up searches.
+- **Hybrid evidence retrieval** combining BM25 keyword search and dense vector
+  search. Each query can use a cross-encoder or an LLM-driven reranker.
 - **Cited answers** through Ollama, including questions with optional alarm
   context. The API can also return evidence on its own.
 - **Offline evaluation** of retrieval and generated answers against labeled
@@ -24,7 +24,7 @@ use those passages to generate a cited answer.
 | Backend | Python 3.14, FastAPI, Pydantic, Uvicorn | JSON API, request and response schemas, and the local server. |
 | Ingestion | Docling | Converts PDF, Word, and HTML into Markdown. |
 | Embeddings and reranking | Sentence Transformers | Uses BGE-M3 for embeddings and a MiniLM cross-encoder by default. |
-| Vector index | Chroma | Stores embeddings, chunk text, and filterable metadata. |
+| Search indexes | Chroma and SQLite FTS5 | Chroma stores embeddings, chunk text, and metadata. SQLite FTS5 ranks keyword matches with BM25. |
 | Local LLM | Ollama, with Qwen3 4B by default | Runs answer generation and agentic reranking. |
 | Deployment | Docker and Compose | Run the API and Ollama together locally. |
 
@@ -35,11 +35,11 @@ flowchart TD
     Sources["Source documents"] --> Ingest["Ingestion"]
     Ingest --> Markdown["Markdown and source provenance"]
     Markdown --> Indexing["Chunking and embedding"]
-    Indexing --> Index[("Chroma index")]
+    Indexing --> Index[("Chroma and SQLite FTS5 indexes")]
 
     HTTP["FastAPI"] --> Runtime["Shared retrieval runtime"]
     Evaluation["Offline evaluation"] --> Runtime
-    Runtime --> Retrieval["Search, rerank, and stitch"]
+    Runtime --> Retrieval["Hybrid search, rerank, and stitch"]
     Index --> Retrieval
     Retrieval --> Evidence["Cited evidence"]
     Evidence --> Answer["Optional answer generation"]
@@ -53,6 +53,8 @@ flowchart TD
 | [HTTP service](src/rag_engine/serving/) | Serves evidence and optional cited answers through FastAPI. |
 | [CLI](src/rag_engine/cli/) | Runs ingestion, indexing, and local queries. |
 | [Evaluation](src/rag_eval/) | Exercises the application and scores results against reference labels. |
+
+See the [database architecture note](docs/database-architecture.md) for the adapter design, its trade-offs, and the options for switching storage backends.
 
 ## HTTP API for a UI
 

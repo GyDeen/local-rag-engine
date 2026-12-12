@@ -15,10 +15,10 @@ from rag_engine.engine.vector_store.database_metadata_model import Chunk
 def test_cli_reuses_answer_and_invalidates_changed_inputs(
     tmp_path, monkeypatch, capsys
 ):
-    docs_root = tmp_path / "docs"
-    docs_root.mkdir()
-    document = docs_root / "manual.md"
-    document.write_text("Reset the alarm.")
+    index_root = tmp_path / "db"
+    index_root.mkdir()
+    index_file = index_root / "chroma.sqlite3"
+    index_file.write_bytes(b"first index")
     cache_dir = tmp_path / "answer_cache"
     question = "How do I reset the worker?"
     chunk = Chunk(
@@ -29,6 +29,7 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
         section="Reset",
         start_offset=0,
         end_offset=16,
+        text="Reset the alarm.",
         metadata={},
     )
     retrieval = RetrievalResult(
@@ -62,7 +63,6 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
     monkeypatch.setattr(answer_alarm, "open_database", open_database)
     monkeypatch.setattr(answer_alarm, "retrieve_evidence", retrieve_evidence)
     monkeypatch.setattr(answer_alarm, "call_ollama_llm", call_ollama_llm)
-    monkeypatch.setattr(answer_alarm, "DEFAULT_DOCS_ROOT", docs_root, raising=False)
     monkeypatch.setattr(
         answer_alarm, "DEFAULT_ANSWER_CACHE_DIR", cache_dir, raising=False
     )
@@ -96,7 +96,7 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
     capsys.readouterr()
     assert operations["llm"] == 3
 
-    document.write_text("Updated reset procedure.")
+    index_file.write_bytes(b"updated index")
     assert answer_alarm.main(args) == 0
     capsys.readouterr()
     assert operations["llm"] == 4
@@ -125,9 +125,9 @@ def _make_fresh_harness(tmp_path, monkeypatch):
 
     from rag_engine.cli import answer as answer_module
 
-    docs_root = tmp_path / "docs"
-    docs_root.mkdir()
-    (docs_root / "manual.md").write_text("Reset the alarm.")
+    index_root = tmp_path / "db"
+    index_root.mkdir()
+    (index_root / "chroma.sqlite3").write_bytes(b"first index")
     cache_dir = tmp_path / "answer_cache"
     question = "How do I reset the worker?"
     chunk = Chunk(
@@ -138,6 +138,7 @@ def _make_fresh_harness(tmp_path, monkeypatch):
         section="Reset",
         start_offset=0,
         end_offset=16,
+        text="Reset the alarm.",
         metadata={},
     )
     retrieval = RetrievalResult(
@@ -169,7 +170,6 @@ def _make_fresh_harness(tmp_path, monkeypatch):
     monkeypatch.setattr(answer_module, "open_database", open_database)
     monkeypatch.setattr(answer_module, "retrieve_evidence", retrieve_evidence)
     monkeypatch.setattr(answer_module, "call_ollama_llm", call_ollama_llm)
-    monkeypatch.setattr(answer_module, "DEFAULT_DOCS_ROOT", docs_root, raising=False)
     monkeypatch.setattr(
         answer_module, "DEFAULT_ANSWER_CACHE_DIR", cache_dir, raising=False
     )

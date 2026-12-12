@@ -20,9 +20,13 @@ from pathlib import Path
 from typing import Any
 
 from rag_engine.cli.errors import run_cli
-from rag_engine.cli.model_arguments import add_model_arguments
+from rag_engine.cli.model_arguments import (
+    add_model_arguments,
+    add_retrieval_arguments,
+)
 from rag_engine.engine.llm.generation import build_ollama_final_answer, generate_answer
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, OLLAMA_MODEL, call_ollama_llm
+from rag_engine.engine.rerank.factory import create_rerank_strategy
 from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
 from rag_engine.engine.rerank.llm_reranker.pipeline import MAX_SEARCH_ROUNDS
 from rag_engine.engine.retrieve.pipeline import retrieve_evidence
@@ -32,7 +36,6 @@ from rag_engine.settings import (
     DEFAULT_COLLECTION_NAME,
     DEFAULT_DATABASE_BACKEND,
     DEFAULT_DATABASE_PATH,
-    DEFAULT_DOCS_ROOT,
     DEFAULT_FILE_LIMIT,
     PROJECT_ROOT,
 )
@@ -48,11 +51,17 @@ def _file_versions(root: Path, pattern: str) -> list[tuple[str, int, int]]:
         raise FileNotFoundError(f"Cache version source does not exist: {root}")
     versions = []
     for path in sorted(root.rglob(pattern)):
-        if path.is_file():
-            stat = path.stat()
-            versions.append(
-                (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size)
-            )
+        if path.name.endswith((".lock", "-shm")):
+            continue
+        try:
+            if path.is_file():
+                stat = path.stat()
+                versions.append(
+                    (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size)
+                )
+        except FileNotFoundError:
+            # SQLite may checkpoint and remove its WAL between listing and stat.
+            continue
     return versions
 
 
@@ -62,7 +71,7 @@ def _answer_cache_key(arguments: argparse.Namespace) -> str:
     payload = {
         "format": CACHE_FORMAT_VERSION,
         "question": arguments.question,
-        "docs": _file_versions(DEFAULT_DOCS_ROOT, "*.md"),
+        "index": _file_versions(arguments.database_path, "*"),
         "code": _file_versions(Path(__file__).resolve().parents[1], "*.py"),
         "settings": {
             "database_backend": arguments.database_backend,
@@ -71,6 +80,8 @@ def _answer_cache_key(arguments: argparse.Namespace) -> str:
             "embedding_model": arguments.embedding_model,
             "reranker": arguments.reranker,
             "cross_encoder_model": arguments.cross_encoder_model,
+            "dense_weight": arguments.dense_weight,
+            "hybrid_search": arguments.hybrid_search,
             "model": arguments.model,
             "host": arguments.host,
             "context_length": arguments.context_length,
@@ -157,6 +168,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="Vector collection or index name.",
     )
     add_model_arguments(parser)
+    add_retrieval_arguments(parser)
     parser.add_argument(
         "--model",
         default=OLLAMA_MODEL,
@@ -244,6 +256,13 @@ def main(argv: list[str] | None = None) -> int:
             context_length=arguments.context_length,
         )
 
+    rerank_strategy = create_rerank_strategy(
+        arguments.reranker,
+        cross_encoder_model=arguments.cross_encoder_model,
+        dense_weight=arguments.dense_weight,
+        llm_caller=llm_caller,
+        file_limit=arguments.limit,
+    )
     retrieval = retrieve_evidence(
         query_text=arguments.question,
         embedder=embedder,
@@ -252,8 +271,8 @@ def main(argv: list[str] | None = None) -> int:
         chunk_limit=arguments.chunk_limit,
         evidence_rank_limit=arguments.evidence_rank_limit,
         file_limit=arguments.limit,
-        cross_encoder_model=arguments.cross_encoder_model,
-        llm_caller=llm_caller,
+        rerank_strategy=rerank_strategy,
+        hybrid_search=arguments.hybrid_search,
         max_rounds=arguments.max_rounds,
     )
     result = generate_answer(

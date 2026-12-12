@@ -3,6 +3,8 @@
 import json
 import subprocess
 import sys
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -21,7 +23,9 @@ from rag_engine.engine.vector_store.backends import (
 )
 from rag_engine.engine.vector_store.Chroma_API import create_chroma_database
 from rag_engine.engine.vector_store.create_database import create_database
-from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
+from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
+from rag_engine.engine.vector_store.lexical import LexicalIndex
+from rag_engine.exceptions import DatabaseError
 from rag_engine.settings import DEFAULT_COLLECTION_NAME, DEFAULT_CROSS_ENCODER_MODEL
 
 
@@ -57,7 +61,7 @@ def source_docs(tmp_path):
 
 
 def test_build_once_then_retrieve_without_sources_or_document_embedding(
-    tmp_path, source_docs
+    tmp_path, source_docs, monkeypatch
 ):
     path = tmp_path / "index"
     embedder = FakeEmbedder()
@@ -79,13 +83,18 @@ def test_build_once_then_retrieve_without_sources_or_document_embedding(
     (source_docs / "manual.md").unlink()
     for _ in range(2):
         database = open_database(database_path=path)
+        assert database._lexical_path.is_file()
+        monkeypatch.setattr(
+            database,
+            "_stored_passages",
+            Mock(side_effect=AssertionError("rescanned corpus")),
+        )
         result = retrieve_evidence(
             query_text="Worker fault",
             embedder=embedder,
             database=database,
             reranker="none",
             file_limit=1,
-            docs_root=source_docs,
             evidence_min_chunk_chars=0,
         )
         (evidence,) = result.evidence
@@ -98,6 +107,158 @@ def test_build_once_then_retrieve_without_sources_or_document_embedding(
     assert before["ids"] == after["ids"]
     assert before["metadatas"] == after["metadatas"]
     np.testing.assert_array_equal(before["embeddings"], after["embeddings"])
+
+
+def test_lexical_updates_are_visible_to_an_existing_reader(tmp_path, source_docs):
+    path = tmp_path / "index"
+    create_database(FakeEmbedder(), source_docs, database_path=path)
+    writer = open_database(database_path=path)
+    chunk = writer.get_chunk_by_id("manual.md#0")
+    with closing(LexicalIndex(path=writer._lexical_path)) as reader:
+        assert reader.search("reset", filters=None, limit=10) == [chunk.chunk_id]
+        writer.upsert_chunks([replace(chunk, text="thermocouple")])
+        assert reader.search("reset", filters=None, limit=10) == []
+        assert reader.search("thermocouple", filters=None, limit=10) == [chunk.chunk_id]
+        writer.delete_chunks([chunk.chunk_id])
+        assert reader.search("thermocouple", filters=None, limit=10) == []
+
+
+def test_legacy_collection_backfills_on_write(tmp_path, source_docs):
+    path = tmp_path / "index"
+    create_database(FakeEmbedder(), source_docs, database_path=path)
+    database = open_database(database_path=path)
+    database._lexical_path.unlink()
+    original = database.get_chunk_by_id("manual.md#0")
+    hits = database.hybrid_search("reset", original.embedding, SearchFilters(), 1)
+    assert hits[0][0].chunk_id == original.chunk_id
+    assert not database._lexical_path.exists()
+    database.upsert_chunks([replace(original, chunk_id="new", text="thermocouple")])
+    with closing(LexicalIndex(path=database._lexical_path)) as reader:
+        assert reader.search("reset", filters=None, limit=10) == [original.chunk_id]
+        assert reader.search("thermocouple", filters=None, limit=10) == ["new"]
+
+
+def test_next_write_repairs_an_interrupted_lexical_update(
+    tmp_path, source_docs, monkeypatch
+):
+    path = tmp_path / "index"
+    create_database(FakeEmbedder(), source_docs, database_path=path)
+    writer = open_database(database_path=path)
+    original = writer.get_chunk_by_id("manual.md#0")
+    upsert = writer._collection.upsert
+
+    def interrupt_after_chroma(**kwargs):
+        upsert(**kwargs)
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer._collection, "upsert", interrupt_after_chroma)
+        with pytest.raises(DatabaseError):
+            writer.upsert_chunks([replace(original, text="replacement")])
+    with closing(LexicalIndex(path=writer._lexical_path)) as reader:
+        assert reader.search("reset", filters=None, limit=10) is None
+        writer.upsert_chunks([replace(original, chunk_id="new", text="second")])
+        assert reader.search("reset", filters=None, limit=10) == []
+        assert reader.search("replacement", filters=None, limit=10) == [
+            original.chunk_id
+        ]
+        assert reader.search("second", filters=None, limit=10) == ["new"]
+
+
+@pytest.mark.parametrize(
+    "hybrid_search, expected_ids, expected_scores",
+    [
+        (
+            True,
+            ["dense_first", "lexical_only", "dense_second"],
+            [(1 / 61 + 1 / 62) / (2 / 61), 0.5, (1 / 62) / (2 / 61)],
+        ),
+        (False, ["dense_first", "dense_second", "dense_third"], [1.0, 0.9, 0.8]),
+    ],
+)
+def test_cross_encoder_blends_stage_one_scores_only_after_hybrid_search(
+    tmp_path, monkeypatch, hybrid_search, expected_ids, expected_scores
+):
+    from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
+
+    database = create_chroma_database(tmp_path / "index")
+    passages = [
+        (
+            "dense_first",
+            [1.0, 0.0],
+            "APAR-413 followed by a long service description.",
+            "north",
+        ),
+        ("dense_second", [0.8, 0.6], "Restart the controller.", "north"),
+        ("dense_third", [0.6, 0.8], "Check the power supply.", "north"),
+        ("lexical_only", [0.0, 1.0], "APAR-413", "north"),
+        ("filtered_out", [1.0, 0.0], "APAR-413", "south"),
+    ]
+    database.upsert_chunks(
+        [
+            Chunk(
+                chunk_id=chunk_id,
+                embedding=vector,
+                document_id="manual.md",
+                source_path=["manual.md"],
+                section="Recovery",
+                start_offset=i * 64,
+                end_offset=i * 64 + len(text),
+                text=text,
+                metadata={"product": product, "source_pages": [7]},
+            )
+            for i, (chunk_id, vector, text, product) in enumerate(passages)
+        ]
+    )
+    database = open_database(database_path=tmp_path / "index")
+    model = Mock(prompts={}, default_prompt_name=None, max_seq_length=512)
+    model.preprocess.return_value = {"input_ids": Mock(shape=(3, 100))}
+    model.predict.return_value = [0.5, 0.5, 0.5]
+    monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
+    reranker = cross_encoder.CrossEncoderReranker()
+    rerank = reranker.rerank
+    initial_scores = []
+
+    def record_scores(query, candidates, **kwargs):
+        initial_scores.extend(candidate.score for candidate in candidates)
+        return rerank(query, candidates, **kwargs)
+
+    reranker.rerank = Mock(side_effect=record_scores)
+    embedder = Mock()
+    embedder.encode.return_value = np.array([1.0, 0.0])
+    filters = SearchFilters({"product": "north"})
+    dense_ids = [chunk.chunk_id for chunk in database.search([1.0, 0.0], filters, 3)]
+    assert dense_ids == ["dense_first", "dense_second", "dense_third"]
+
+    retrieve_evidence(
+        query_text="APAR-413",
+        embedder=embedder,
+        database=database,
+        rerank_strategy=reranker,
+        filters=filters,
+        hybrid_search=hybrid_search,
+        chunk_limit=3,
+        file_limit=1,
+        evidence_min_chunk_chars=0,
+    )
+
+    reranker.rerank.assert_called_once()
+    query, candidates = reranker.rerank.call_args.args
+    assert query == "APAR-413"
+    assert [candidate.chunk.chunk_id for candidate in candidates] == expected_ids
+    assert initial_scores == pytest.approx(expected_scores)
+    rerank_scores = (
+        [0.425 + 0.15 * score for score in expected_scores]
+        if hybrid_search
+        else [0.5, 0.5, 0.5]
+    )
+    assert [candidate.score for candidate in candidates] == pytest.approx(rerank_scores)
+    assert ("activation_fn" in model.predict.call_args.kwargs) is hybrid_search
+    assert (database._lexical_index is not None) is hybrid_search
+    assert all(
+        candidate.chunk.metadata["source_pages"] == [7] for candidate in candidates
+    )
+    embedder.encode.assert_called_once_with("APAR-413", normalize_embeddings=True)
 
 
 def test_missing_database_is_not_created(tmp_path):
@@ -294,8 +455,8 @@ def test_empty_source_does_not_create_database(tmp_path):
 
 def test_retrieval_uses_search_only_backend(monkeypatch):
     monkeypatch.setattr(backends, "_BACKENDS", {})
-    search = Mock(spec=["similarity_search"])
-    search.similarity_search.return_value = []
+    search = Mock(spec=["search"])
+    search.search.return_value = []
     builder = Mock(side_effect=AssertionError("Retrieval attempted database creation"))
     opener = Mock(return_value=search)
     register_database_backend("other", builder, opener)
@@ -309,18 +470,23 @@ def test_retrieval_uses_search_only_backend(monkeypatch):
     assert result.evidence == []
     opener.assert_called_once_with(connection="example")
     builder.assert_not_called()
-    search.similarity_search.assert_called_once_with(
-        query_embedding=[1.0, 0.0, 0.0], filters=SearchFilters(), limit=50
+    search.search.assert_called_once_with(
+        query=[1.0, 0.0, 0.0], filters=SearchFilters(), limit=50
     )
 
 
 def test_retrieval_cli_only_opens_database(tmp_path, monkeypatch, capsys):
+    from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
+
     question = "How do I restart the worker?"
     output_path = tmp_path / "retrieval.json"
-    database = Mock(spec=["similarity_search"])
-    database.similarity_search.return_value = []
+    database = Mock(spec=["search"])
+    database.search.return_value = []
     opener = Mock(return_value=database)
+    strategy_factory = Mock(wraps=cli.create_rerank_strategy)
     monkeypatch.setattr(cli, "open_database", opener)
+    monkeypatch.setattr(cli, "create_rerank_strategy", strategy_factory)
+    monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock())
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers",
@@ -332,11 +498,14 @@ def test_retrieval_cli_only_opens_database(tmp_path, monkeypatch, capsys):
                 question,
                 "--output",
                 str(output_path),
+                "--dense-weight",
+                "0.3",
             ]
         )
         == 0
     )
     opener.assert_called_once()
+    assert strategy_factory.call_args.kwargs["dense_weight"] == 0.3
     assert json.loads(output_path.read_text(encoding="utf-8")) == {
         "question": question,
         "results": [],

@@ -19,6 +19,7 @@ def _retrieval(sufficient: bool | None) -> RetrievalResult:
         section="Alarm > Reset",
         start_offset=0,
         end_offset=19,
+        text="Check and reset alarm",
         metadata={},
     )
     return RetrievalResult(
