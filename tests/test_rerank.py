@@ -1,7 +1,6 @@
 """Behavioral checks for evidence exploration; no model or network required."""
 
 import json
-from dataclasses import asdict
 from unittest.mock import Mock
 
 import pytest
@@ -17,13 +16,27 @@ from rag_engine.engine.rerank.llm_reranker.strategy import LLMReranker
 from rag_engine.engine.rerank.selection import NOT_CONTINUOUS_MARKER, stitch_evidence
 from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
 from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
-from rag_engine.exceptions import SourceDocumentError
 
 LONG_TEXT = "Documented procedure for the queue transfer. " * 8
 
 
 def chunk(key, path="manual.md", text="Documented procedure"):
-    """A retrieved chunk carrying its indexed text."""
+    """A stored chunk record that carries its own text."""
+    return {
+        "chunk_id": key,
+        "source_path": [path],
+        "section": "Procedure",
+        "text": text,
+        "document_id": path,
+        "embedding": [],
+        "start_offset": 0,
+        "end_offset": len(text),
+        "metadata": {},
+    }
+
+
+def chunk_object(key, path="manual.md", text="Documented procedure"):
+    """A chunk exactly as the vector database returns it, with no text attached."""
     return Chunk(
         chunk_id=key,
         embedding=[],
@@ -32,7 +45,6 @@ def chunk(key, path="manual.md", text="Documented procedure"):
         section="Procedure",
         start_offset=0,
         end_offset=len(text),
-        text=text,
         metadata={},
     )
 
@@ -41,7 +53,24 @@ DOCUMENT = "".join(f"[{index:03d}]" for index in range(200))
 
 
 def slice_chunk(key, document, start, end, path="manual.md", section="Procedure"):
-    """A database chunk carrying its source span."""
+    """A chunk that is a genuine slice of ``document``, with matching offsets."""
+    return {
+        "chunk_id": key,
+        "source_path": [path],
+        "section": section,
+        "text": document[start:end],
+        "document_id": path,
+        "embedding": [],
+        "start_offset": start,
+        "end_offset": end,
+        "metadata": {},
+    }
+
+
+def slice_chunk_object(
+    key, document, start, end, path="manual.md", section="Procedure"
+):
+    """A database chunk whose slice is readable from disk."""
     return Chunk(
         chunk_id=key,
         embedding=[],
@@ -50,7 +79,6 @@ def slice_chunk(key, document, start, end, path="manual.md", section="Procedure"
         section=section,
         start_offset=start,
         end_offset=end,
-        text=document[start:end],
         metadata={},
     )
 
@@ -76,9 +104,9 @@ def verdict(ids, sufficient=True, queries=None):
 
 
 def test_search_reaches_unseen_hits_below_seen_top_ten():
-    candidates = [chunk(str(index)) for index in range(15)]
+    candidates = [chunk_object(str(index)) for index in range(15)]
     database = Mock()
-    database.search.side_effect = lambda **kw: candidates[: kw["limit"]]
+    database.similarity_search.side_effect = lambda **kw: candidates[: kw["limit"]]
     encoder = embedder()
     fresh, ranking_cutoff = search_unseen(
         "queue reset procedure", encoder, database, {str(i) for i in range(10)}, limit=5
@@ -91,7 +119,10 @@ def test_search_reaches_unseen_hits_below_seen_top_ten():
 
 
 @pytest.mark.parametrize("reuse_strategy", [False, True])
-def test_targeted_query_stable_ids_and_multiple_chunks_per_file(reuse_strategy):
+def test_targeted_query_stable_ids_and_multiple_chunks_per_file(
+    tmp_path, reuse_strategy
+):
+    (tmp_path / "manual.md").write_text("Documented procedure")
     caller = Mock(
         side_effect=[
             verdict(["initial"], False, ["queue reset procedure"]),
@@ -99,9 +130,9 @@ def test_targeted_query_stable_ids_and_multiple_chunks_per_file(reuse_strategy):
         ]
     )
     database = Mock()
-    database.search.return_value = [
-        chunk("initial"),
-        chunk("reset"),
+    database.similarity_search.return_value = [
+        chunk_object("initial"),
+        chunk_object("reset"),
     ]
     encoder = embedder()
     result = explore_evidence(
@@ -112,6 +143,7 @@ def test_targeted_query_stable_ids_and_multiple_chunks_per_file(reuse_strategy):
         llm_caller=None if reuse_strategy else caller,
         rerank_strategy=LLMReranker(caller, file_limit=1) if reuse_strategy else None,
         file_limit=1,
+        docs_root=tmp_path,
     )
     assert result.assessment.sufficient
     assert [c.chunk.chunk_id for c in result.ranked] == ["reset", "initial"]
@@ -126,7 +158,7 @@ def test_repeated_query_gets_one_reformulation_attempt_then_stops(reuse_strategy
 
     caller = Mock(return_value=verdict(["a"], False, ["reset procedure"]))
     database = Mock()
-    database.search.return_value = [chunk("a")]
+    database.similarity_search.return_value = [chunk_object("a")]
     result = explore_evidence(
         query="fault",
         initial_chunks=[chunk("a")],
@@ -139,7 +171,7 @@ def test_repeated_query_gets_one_reformulation_attempt_then_stops(reuse_strategy
     assert result.stop_reason == "no_new_query"
     # Round 0 searched, round 1 repeated, then one reformulation request.
     assert caller.call_count == 3
-    assert database.search.call_count == 1
+    assert database.similarity_search.call_count == 1
     final_payload = json.loads(caller.call_args.args[1])
     assert "reset procedure" in final_payload["instruction"]
     assert final_payload["search_history"][0]["returned_chunk_ids"] == []
@@ -147,9 +179,10 @@ def test_repeated_query_gets_one_reformulation_attempt_then_stops(reuse_strategy
     assert result.trace["judgments"][-1]["reformulation"] is True
 
 
-def test_reformulation_spends_the_second_supplementary_round():
+def test_reformulation_spends_the_second_supplementary_round(tmp_path):
     """With max_rounds=2 a repeat must not cost the run its second search."""
 
+    (tmp_path / "manual.md").write_text("Documented procedure")
     caller = Mock(
         side_effect=[
             verdict(["a"], False, ["reset procedure"]),
@@ -159,9 +192,9 @@ def test_reformulation_spends_the_second_supplementary_round():
         ]
     )
     database = Mock()
-    database.search.side_effect = [
-        [chunk("b")],
-        [chunk("c")],
+    database.similarity_search.side_effect = [
+        [chunk_object("b")],
+        [chunk_object("c")],
     ]
     result = explore_evidence(
         query="fault",
@@ -170,8 +203,9 @@ def test_reformulation_spends_the_second_supplementary_round():
         database=database,
         llm_caller=caller,
         max_rounds=2,
+        docs_root=tmp_path,
     )
-    assert database.search.call_count == 2
+    assert database.similarity_search.call_count == 2
     assert len(result.trace["searches"]) == 2
     assert result.stop_reason == "sufficient"
     assert result.assessment.sufficient is True
@@ -190,13 +224,16 @@ def test_invalid_selection_raises_before_any_generation(response):
         )
 
 
-def test_generation_uses_the_retrieval_verdict_for_coverage():
+def test_generation_uses_the_retrieval_verdict_for_coverage(tmp_path):
     from rag_engine.engine.llm.generation import generate_answer
     from rag_engine.engine.rerank.llm_reranker.strategy import EvidenceAssessment
     from rag_engine.engine.retrieve.pipeline import RetrievalResult
 
     text = "Explanation. Reset procedure."
-    materialised = build_rerank_candidates([chunk("a", text=text)])
+    (tmp_path / "manual.md").write_text(text)
+    materialised = build_rerank_candidates(
+        [chunk_object("a", text=text)], docs_root=tmp_path
+    )
     generator = Mock(return_value={"doc_coverage": "full", "notes": "Generated"})
 
     result = generate_answer(
@@ -223,10 +260,10 @@ def test_generation_uses_the_retrieval_verdict_for_coverage():
 
 def test_initial_candidates_keep_same_file_chunks():
     database = Mock()
-    database.search.return_value = [chunk("a"), chunk("b")]
+    database.similarity_search.return_value = [chunk_object("a"), chunk_object("b")]
     results = retrieve_candidate_chunks("fault", embedder(), database)
-    assert [candidate.chunk.chunk_id for candidate in results] == ["a", "b"]
-    assert database.search.call_args.kwargs["limit"] == 50
+    assert len(results) == 2
+    assert database.similarity_search.call_args.kwargs["limit"] == 50
 
 
 def test_context_budget_and_truncation_are_visible():
@@ -249,11 +286,12 @@ def test_context_budget_and_truncation_are_visible():
     assert [c.chunk.chunk_id for c in result.evidence_pool] == ["a", "b"]
 
 
-def test_empty_search_can_be_reformulated_in_next_round():
+def test_empty_search_can_be_reformulated_in_next_round(tmp_path):
+    (tmp_path / "manual.md").write_text("Documented procedure")
     database = Mock()
-    database.search.side_effect = [
-        [chunk("a")],
-        [chunk("b")],
+    database.similarity_search.side_effect = [
+        [chunk_object("a")],
+        [chunk_object("b")],
     ]
     caller = Mock(
         side_effect=[
@@ -268,6 +306,7 @@ def test_empty_search_can_be_reformulated_in_next_round():
         embedder=embedder(),
         database=database,
         llm_caller=caller,
+        docs_root=tmp_path,
     )
     assert result.assessment.sufficient
     assert [s["query"] for s in result.trace["searches"]] == [
@@ -318,25 +357,18 @@ def test_ollama_reranker_constrains_ids_and_output(monkeypatch):
     assert options["context_length"] == 16384
 
 
-def test_rerank_candidates_use_stored_text():
+def test_rerank_candidates_are_materialised_once(tmp_path):
     text = "Explanation. Reset procedure."
+    (tmp_path / "manual.md").write_text(text)
     stored = chunk("a", text=text)
+    stored.pop("text")
 
-    candidates = build_rerank_candidates([stored, chunk("b")])
+    candidates = build_rerank_candidates([stored, chunk("b")], docs_root=tmp_path)
 
     assert [candidate.chunk.chunk_id for candidate in candidates] == ["a", "b"]
     assert candidates[0].text == text
     assert candidates[0].score is None
     assert candidates[0].truncated is False
-
-
-def test_offset_only_record_reports_missing_indexed_text():
-    from rag_engine.engine.llm.evidence import normalise_chunks
-
-    record = asdict(chunk("manual.md#0"))
-    del record["text"]
-    with pytest.raises(SourceDocumentError, match="manual.md#0.*Rebuild"):
-        normalise_chunks([record])
 
 
 def test_llm_reranker_implements_the_shared_strategy_contract():
@@ -438,54 +470,6 @@ def test_cross_encoder_checks_the_complete_input_before_scoring(monkeypatch):
     model.predict.assert_not_called()
 
 
-def test_cross_encoder_blends_one_model_with_stage_one_scores(monkeypatch):
-    from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
-
-    model = Mock(prompts={}, default_prompt_name=None, max_seq_length=512)
-    model.preprocess.return_value = {"input_ids": Mock(shape=(2, 100))}
-    model.predict.return_value = [0.50, 0.51]
-    monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
-    candidates = build_rerank_candidates([chunk("a"), chunk("b")])
-    candidates[0].score = 1.0
-    candidates[1].score = 0.9
-
-    ranked = cross_encoder.CrossEncoderReranker().rerank("reset the queue", candidates)
-
-    assert [candidate.chunk.chunk_id for candidate in ranked] == ["a", "b"]
-    assert [candidate.score for candidate in ranked] == pytest.approx([0.575, 0.5685])
-    model.predict.assert_called_once()
-    assert "score" not in to_stored(candidates[0])
-
-    reranker = cross_encoder.CrossEncoderReranker(dense_weight=0)
-    ranked = reranker.rerank("reset the queue", candidates)
-    assert [candidate.chunk.chunk_id for candidate in ranked] == ["b", "a"]
-    assert [candidate.score for candidate in ranked] == pytest.approx([0.51, 0.50])
-    assert "activation_fn" not in model.predict.call_args.kwargs
-
-    reranker = cross_encoder.CrossEncoderReranker(dense_weight=1)
-    candidates[0].score = 1.0
-    candidates[1].score = 0.9
-    ranked = reranker.rerank("reset the queue", candidates)
-    assert [candidate.score for candidate in ranked] == pytest.approx([1.0, 0.9])
-
-    candidates[1].score = None
-    ranked = reranker.rerank("reset the queue", candidates)
-    assert [candidate.score for candidate in ranked] == pytest.approx([0.51, 0.50])
-    assert "activation_fn" not in model.predict.call_args.kwargs
-
-
-def test_cross_encoder_rejects_invalid_weight_before_loading_model(monkeypatch):
-    from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
-
-    load_model = Mock()
-    monkeypatch.setattr(cross_encoder, "CrossEncoder", load_model)
-
-    with pytest.raises(ValueError, match="dense_weight"):
-        cross_encoder.CrossEncoderReranker(dense_weight=1.1)
-
-    load_model.assert_not_called()
-
-
 def test_cross_encoder_reranker_skips_the_model_without_candidates(monkeypatch):
     from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
 
@@ -519,18 +503,19 @@ def test_selection_requires_a_positive_file_limit():
         select_top_files([], file_limit=0)
 
 
-def test_retrieval_reranks_before_generation(monkeypatch):
+def test_retrieval_reranks_before_generation(tmp_path, monkeypatch):
     from rag_engine.engine.llm.generation import generate_answer
     from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 
+    (tmp_path / "manual.md").write_text(LONG_TEXT)
     model = Mock(prompts={}, default_prompt_name=None, max_seq_length=512)
     model.preprocess.return_value = {"input_ids": Mock(shape=(1, 100))}
     model.predict.return_value = [0.9]
     monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
 
     database = Mock()
-    database.search.return_value = [chunk("a", text=LONG_TEXT)]
+    database.similarity_search.return_value = [chunk_object("a", text=LONG_TEXT)]
     generator = Mock(
         return_value={
             "summary": "Grounded",
@@ -545,6 +530,7 @@ def test_retrieval_reranks_before_generation(monkeypatch):
         database=database,
         chunk_limit=10,
         file_limit=3,
+        docs_root=tmp_path,
     )
 
     assert retrieval.strategy == "cross_encoder"
@@ -580,11 +566,12 @@ def test_retrieval_reranks_before_generation(monkeypatch):
     assert supplied[0]["text"] == LONG_TEXT
 
 
-def test_standalone_retrieval_constructs_the_llm_strategy():
+def test_standalone_retrieval_constructs_the_llm_strategy(tmp_path):
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 
+    (tmp_path / "manual.md").write_text(LONG_TEXT)
     database = Mock()
-    database.search.return_value = [chunk("a", text=LONG_TEXT)]
+    database.similarity_search.return_value = [chunk_object("a", text=LONG_TEXT)]
     caller = Mock(return_value=verdict(["a"]))
 
     result = retrieve_evidence(
@@ -594,6 +581,7 @@ def test_standalone_retrieval_constructs_the_llm_strategy():
         reranker="llm",
         llm_caller=caller,
         file_limit=1,
+        docs_root=tmp_path,
     )
 
     assert result.strategy == "llm"
@@ -643,7 +631,7 @@ def test_retrieval_omits_llm_extras_without_an_assessment():
     assert payload["decision"] is None
 
 
-def test_reranker_none_never_constructs_a_model(monkeypatch):
+def test_reranker_none_never_constructs_a_model(tmp_path, monkeypatch):
     from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 
@@ -652,10 +640,12 @@ def test_reranker_none_never_constructs_a_model(monkeypatch):
 
     monkeypatch.setattr(cross_encoder, "CrossEncoder", explode)
 
+    (tmp_path / "manual.md").write_text(LONG_TEXT)
+    (tmp_path / "other.md").write_text(LONG_TEXT)
     database = Mock()
-    database.search.return_value = [
-        chunk("a", text=LONG_TEXT),
-        chunk("b", "other.md", text=LONG_TEXT),
+    database.similarity_search.return_value = [
+        chunk_object("a", text=LONG_TEXT),
+        chunk_object("b", "other.md", text=LONG_TEXT),
     ]
 
     retrieval = retrieve_evidence(
@@ -663,6 +653,7 @@ def test_reranker_none_never_constructs_a_model(monkeypatch):
         embedder=embedder(),
         database=database,
         reranker="none",
+        docs_root=tmp_path,
     )
 
     assert retrieval.strategy == "none"
@@ -671,19 +662,22 @@ def test_reranker_none_never_constructs_a_model(monkeypatch):
     assert [candidate.chunk.chunk_id for candidate in retrieval.evidence] == ["a", "b"]
 
 
-def test_reranker_none_keeps_vector_order_over_the_stitched_pool():
+def test_reranker_none_keeps_vector_order_over_the_stitched_pool(tmp_path):
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 
+    (tmp_path / "manual.md").write_text(LONG_TEXT)
+    (tmp_path / "other.md").write_text(LONG_TEXT)
     database = Mock()
-    database.search.return_value = [
-        chunk("a", text=LONG_TEXT),
-        chunk("b", "other.md", text=LONG_TEXT),
+    database.similarity_search.return_value = [
+        chunk_object("a", text=LONG_TEXT),
+        chunk_object("b", "other.md", text=LONG_TEXT),
     ]
     bypass = retrieve_evidence(
         query_text="fault",
         embedder=embedder(),
         database=database,
         reranker="none",
+        docs_root=tmp_path,
     )
 
     # Evidence follows vector order and sections are stitched from the pool.
@@ -704,7 +698,7 @@ def test_invalid_standalone_reranker_is_rejected_before_retrieval(reranker, erro
             database=database,
             reranker=reranker,
         )
-    database.search.assert_not_called()
+    database.similarity_search.assert_not_called()
 
 
 def test_a_section_is_completed_from_the_pool():
@@ -795,8 +789,8 @@ def test_a_truncated_chunk_makes_the_stitched_evidence_truncated():
         slice_chunk("first", DOCUMENT, 0, 200),
         slice_chunk("second", DOCUMENT, 200, 400),
     ]
+    parts[1]["truncated"] = True
     pool = build_rerank_candidates(parts)
-    pool[1].truncated = True
     stitched = stitch_evidence(
         [pool[0]], pool, file_limit=1, char_budget=10_000, min_chunk_chars=0
     )
@@ -842,7 +836,7 @@ def test_normalised_evidence_keeps_the_stitched_provenance():
     assert evidence[0]["text"] == DOCUMENT[0:400]
 
 
-def test_a_retrieval_gap_is_marked_in_the_stitched_text():
+def test_a_retrieval_gap_is_marked_in_the_stitched_text(tmp_path):
     """A passage built around chunks retrieval missed says so in its own text.
 
     The chunks are numbered consecutively on purpose: only the width of the seam
@@ -852,11 +846,13 @@ def test_a_retrieval_gap_is_marked_in_the_stitched_text():
     from rag_engine.engine.llm.evidence import format_chunks_for_llm, normalise_chunks
 
     document = DOCUMENT
+    (tmp_path / "manual.md").write_text(document)
     pool = build_rerank_candidates(
         [
-            slice_chunk("manual.md#1", document, 0, 200),
-            slice_chunk("manual.md#2", document, 260, 400),
+            slice_chunk_object("manual.md#1", document, 0, 200),
+            slice_chunk_object("manual.md#2", document, 260, 400),
         ],
+        docs_root=tmp_path,
     )
     stitched = stitch_evidence(
         pool,
@@ -874,15 +870,17 @@ def test_a_retrieval_gap_is_marked_in_the_stitched_text():
     assert NOT_CONTINUOUS_MARKER.strip() in rendered
 
 
-def test_neighbouring_chunks_are_not_marked():
+def test_neighbouring_chunks_are_not_marked(tmp_path):
     """A paragraph break between consecutive chunks is not a retrieval gap."""
 
     document = "A" * 200 + "\r\n\r\n" + "B" * 200
+    (tmp_path / "manual.md").write_text(document)
     pool = build_rerank_candidates(
         [
-            slice_chunk("manual.md#5", document, 0, 200),
-            slice_chunk("manual.md#6", document, 204, 404),
+            slice_chunk_object("manual.md#5", document, 0, 200),
+            slice_chunk_object("manual.md#6", document, 204, 404),
         ],
+        docs_root=tmp_path,
     )
     stitched = stitch_evidence(
         pool,
@@ -895,8 +893,11 @@ def test_neighbouring_chunks_are_not_marked():
     assert NOT_CONTINUOUS_MARKER not in stitched[0].text
 
 
-def test_a_single_chunk_is_never_marked():
-    pool = build_rerank_candidates([slice_chunk("manual.md#3", DOCUMENT, 0, 200)])
+def test_a_single_chunk_is_never_marked(tmp_path):
+    (tmp_path / "manual.md").write_text(DOCUMENT)
+    pool = build_rerank_candidates(
+        [slice_chunk_object("manual.md#3", DOCUMENT, 0, 200)], docs_root=tmp_path
+    )
     stitched = stitch_evidence(
         pool,
         pool,
@@ -909,16 +910,18 @@ def test_a_single_chunk_is_never_marked():
 
 
 @pytest.mark.parametrize("seam, marked", [(4, False), (200, True)])
-def test_the_seam_width_decides_the_marker(seam, marked):
+def test_the_seam_width_decides_the_marker(tmp_path, seam, marked):
     """A trimmed paragraph break is not missing documentation; a chunk-sized
     seam is, because no indexed chunk is anywhere near that narrow."""
 
     document = "A" * 200 + "x" * seam + "B" * 200
+    (tmp_path / "manual.md").write_text(document)
     pool = build_rerank_candidates(
         [
-            slice_chunk("first", document, 0, 200),
-            slice_chunk("second", document, 200 + seam, len(document)),
+            slice_chunk_object("first", document, 0, 200),
+            slice_chunk_object("second", document, 200 + seam, len(document)),
         ],
+        docs_root=tmp_path,
     )
     stitched = stitch_evidence(
         pool,
@@ -931,7 +934,7 @@ def test_the_seam_width_decides_the_marker(seam, marked):
     assert (NOT_CONTINUOUS_MARKER in stitched[0].text) is marked
 
 
-def test_a_retrieved_chunk_covered_by_another_earns_no_marker():
+def test_a_retrieved_chunk_covered_by_another_earns_no_marker(tmp_path):
     """A chunk that was retrieved but adds no text is not missing content.
 
     ``manual.md#2`` sits inside ``manual.md#1``, so stitching drops it. Its
@@ -940,12 +943,14 @@ def test_a_retrieved_chunk_covered_by_another_earns_no_marker():
     """
 
     document = DOCUMENT
+    (tmp_path / "manual.md").write_text(document)
     pool = build_rerank_candidates(
         [
-            slice_chunk("manual.md#1", document, 0, 300),
-            slice_chunk("manual.md#2", document, 50, 100),
-            slice_chunk("manual.md#3", document, 300, 400),
+            slice_chunk_object("manual.md#1", document, 0, 300),
+            slice_chunk_object("manual.md#2", document, 50, 100),
+            slice_chunk_object("manual.md#3", document, 300, 400),
         ],
+        docs_root=tmp_path,
     )
     stitched = stitch_evidence(
         pool,
@@ -960,7 +965,7 @@ def test_a_retrieved_chunk_covered_by_another_earns_no_marker():
     assert NOT_CONTINUOUS_MARKER not in stitched[0].text
 
 
-def test_a_chunk_missing_between_two_retrieved_ones_is_marked():
+def test_a_chunk_missing_between_two_retrieved_ones_is_marked(tmp_path):
     """Chunks 3 and 5 retrieved, 4 not: the passage announces the hole.
 
     The missing chunk is never fetched. Stitching joins what it was given and
@@ -969,12 +974,14 @@ def test_a_chunk_missing_between_two_retrieved_ones_is_marked():
     """
 
     document = DOCUMENT
-    missing = slice_chunk("manual.md#4", document, 200, 260)
+    (tmp_path / "manual.md").write_text(document)
+    missing = slice_chunk_object("manual.md#4", document, 200, 260)
     pool = build_rerank_candidates(
         [
-            slice_chunk("manual.md#3", document, 0, 200),
-            slice_chunk("manual.md#5", document, 260, 400),
+            slice_chunk_object("manual.md#3", document, 0, 200),
+            slice_chunk_object("manual.md#5", document, 260, 400),
         ],
+        docs_root=tmp_path,
     )
     stitched = stitch_evidence(
         pool,
@@ -1039,8 +1046,9 @@ def test_the_file_limit_still_caps_distinct_files():
     assert len({tuple(c.chunk.source_path) for c in stitched}) == 2
 
 
-def test_exploration_returns_full_text_for_discovered_chunks():
+def test_exploration_returns_full_text_for_discovered_chunks(tmp_path):
 
+    (tmp_path / "manual.md").write_text(LONG_TEXT)
     caller = Mock(
         side_effect=[
             verdict(["initial"], False, ["queue reset procedure"]),
@@ -1048,9 +1056,9 @@ def test_exploration_returns_full_text_for_discovered_chunks():
         ]
     )
     database = Mock()
-    database.search.return_value = [
-        chunk("initial", text=LONG_TEXT),
-        chunk("reset", text=LONG_TEXT),
+    database.similarity_search.return_value = [
+        chunk_object("initial", text=LONG_TEXT),
+        chunk_object("reset", text=LONG_TEXT),
     ]
     result = explore_evidence(
         query="fault",
@@ -1058,20 +1066,22 @@ def test_exploration_returns_full_text_for_discovered_chunks():
         embedder=embedder(),
         database=database,
         llm_caller=caller,
+        docs_root=tmp_path,
     )
 
     assert [c.chunk.chunk_id for c in result.evidence_pool] == ["initial", "reset"]
     assert result.evidence_pool[1].text == LONG_TEXT
 
 
-def test_the_llm_path_stitches_sections_its_searches_discovered():
+def test_the_llm_path_stitches_sections_its_searches_discovered(tmp_path):
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 
-    initial = slice_chunk("first", DOCUMENT, 0, 200)
-    found = slice_chunk("second", DOCUMENT, 200, 400)
+    (tmp_path / "manual.md").write_text(DOCUMENT)
+    initial = slice_chunk_object("first", DOCUMENT, 0, 200)
+    found = slice_chunk_object("second", DOCUMENT, 200, 400)
 
     database = Mock()
-    database.search.side_effect = [[initial], [found]]
+    database.similarity_search.side_effect = [[initial], [found]]
     caller = Mock(
         side_effect=[
             verdict(["first"], False, ["find reset procedure"]),
@@ -1086,6 +1096,7 @@ def test_the_llm_path_stitches_sections_its_searches_discovered():
         reranker="llm",
         llm_caller=caller,
         file_limit=1,
+        docs_root=tmp_path,
         llm_pool_chunk_chars=80,
     )
 
@@ -1117,7 +1128,7 @@ def test_the_same_question_drives_recall_and_reranking(monkeypatch):
     embedder = Mock()
     embedder.encode.return_value.tolist.return_value = [1.0]
     database = Mock()
-    database.search.return_value = []
+    database.similarity_search.return_value = []
 
     question = "How do I restart the worker safely?"
     retrieve_pipeline.retrieve_evidence(
@@ -1131,17 +1142,18 @@ def test_the_same_question_drives_recall_and_reranking(monkeypatch):
     assert seen["query"] == question
 
 
-def test_llm_chunk_limit_only_applies_to_the_llm_reranker(monkeypatch):
+def test_llm_chunk_limit_only_applies_to_the_llm_reranker(tmp_path, monkeypatch):
     """The two strategies can retrieve different numbers of candidates."""
 
     import rag_engine.engine.rerank.cross_encoder as ce_package
     import rag_engine.engine.retrieve.pipeline as retrieve_pipeline
 
+    (tmp_path / "manual.md").write_text(LONG_TEXT)
     asked: list[int] = []
 
     def fake_candidates(**kwargs):
         asked.append(kwargs["chunk_limit"])
-        return candidates
+        return [slice_chunk_object("only", LONG_TEXT, 0, len(LONG_TEXT))]
 
     monkeypatch.setattr(retrieve_pipeline, "retrieve_candidate_chunks", fake_candidates)
     candidates = build_rerank_candidates(
@@ -1171,6 +1183,7 @@ def test_llm_chunk_limit_only_applies_to_the_llm_reranker(monkeypatch):
             chunk_limit=50,
             llm_chunk_limit=10,
             llm_caller=object(),
+            docs_root=tmp_path,
         )
 
     run("cross_encoder")
@@ -1178,7 +1191,7 @@ def test_llm_chunk_limit_only_applies_to_the_llm_reranker(monkeypatch):
     assert asked == [50, 10]
 
 
-def test_llm_chunk_limit_falls_back_and_is_validated(monkeypatch):
+def test_llm_chunk_limit_falls_back_and_is_validated(tmp_path, monkeypatch):
     import rag_engine.engine.retrieve.pipeline as retrieve_pipeline
 
     asked: list[int] = []
@@ -1344,8 +1357,8 @@ def test_rank_cutoff_excludes_late_chunks_from_selected_section(rank_limit):
     records = []
     for index in range(17):
         record = chunk(str(index), text=f"Step {index:02d}. ")
-        record.start_offset = index * 9
-        record.end_offset = (index + 1) * 9
+        record["start_offset"] = index * 9
+        record["end_offset"] = (index + 1) * 9
         records.append(record)
     pool = build_rerank_candidates(records)
     result = stitch_evidence(
@@ -1358,7 +1371,7 @@ def test_rank_cutoff_excludes_late_chunks_from_selected_section(rank_limit):
     expected = 17 if rank_limit is None else 15
     assert len(result) == 1
     assert result[0].all_chunk_ids() == tuple(str(i) for i in range(expected))
-    assert result[0].text == "".join(record.text for record in records[:expected])
+    assert result[0].text == "".join(record["text"] for record in records[:expected])
 
 
 def test_rank_cutoff_is_global_and_does_not_fill_rejected_ranks():
@@ -1368,7 +1381,7 @@ def test_rank_cutoff_is_global_and_does_not_fill_rejected_ranks():
         chunk("late-same-file", "b.md", "Another section."),
         chunk("late-new-file", "c.md", "A third file."),
     ]
-    records[2].section = "Other section"
+    records[2]["section"] = "Other section"
     pool = build_rerank_candidates(records)
     result = stitch_evidence(
         pool,

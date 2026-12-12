@@ -1,4 +1,5 @@
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 from rag_engine.engine.rerank.candidate import RerankCandidate
@@ -13,6 +14,7 @@ from rag_engine.engine.retrieve.locality import EvidenceFits
 from rag_engine.engine.retrieve.pipeline import RetrievalResult, retrieve_evidence
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.settings import (
+    DEFAULT_DOCS_ROOT,
     DEFAULT_EVIDENCE_CHAR_BUDGET,
     DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
     validate_evidence_rank_limit,
@@ -59,7 +61,7 @@ class RetrievalOptions:
     chunk_limit: int = 50
     llm_chunk_limit: int | None = None
     max_rounds: int = MAX_SEARCH_ROUNDS
-
+    docs_root: str | Path = DEFAULT_DOCS_ROOT
     evidence_char_budget: int = DEFAULT_EVIDENCE_CHAR_BUDGET
     evidence_min_chunk_chars: int = DEFAULT_EVIDENCE_MIN_CHUNK_CHARS
     llm_pool_char_budget: int = DEFAULT_POOL_CHAR_BUDGET
@@ -67,7 +69,6 @@ class RetrievalOptions:
     llm_supplement_limit: int = DEFAULT_SUPPLEMENT_LIMIT
     llm_max_candidates: int = DEFAULT_MAX_CANDIDATES
     evidence_rank_limit: int | None = None
-    hybrid_search: bool = True
 
     def __post_init__(self) -> None:
         validate_evidence_rank_limit(self.evidence_rank_limit)

@@ -73,8 +73,8 @@ def test_retrieval_endpoint_reuses_runtime_and_never_generates(
         assert (
             client.post("/api/v1/retrieve", json={"code": "unknown"}).status_code == 422
         )
-        runtime.database.search.return_value = []
-        runtime.database.search.side_effect = None
+        runtime.database.similarity_search.return_value = []
+        runtime.database.similarity_search.side_effect = None
         assert (
             client.post(
                 "/api/v1/retrieve", json={"question": "Which procedure documents a"}
@@ -142,7 +142,7 @@ def test_http_retrieval_runs_four_workers_and_rejects_overflow(
 
 def test_retrieval_response_keeps_stitched_text_and_every_source_id(runtime_service):
     runtime, _ = runtime_service
-    chunk = runtime.database.search(query=[0])[0]
+    chunk = runtime.database.similarity_search(query_embedding=[0])[0]
     chunk.metadata["source_pages"] = [3, 4]
     candidate = RerankCandidate(
         chunk, "First passage. Second passage.", chunk_ids=("first", "second")
@@ -167,6 +167,7 @@ def test_retrieval_only_startup_skips_ollama_and_returns_evidence(
     monkeypatch.setattr(backend_module.RagRuntime, "load", loader)
     monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
     monkeypatch.setenv("RAG_RETRIEVAL_ONLY", "1")
+    monkeypatch.setenv("RAG_DOCS_ROOT", str(options.docs_root))
     with TestClient(create_app()) as client:
         assert client.get("/health/ready").status_code == 200
         assert client.get("/health/ready").json()["inference_ready"] is False
@@ -411,10 +412,11 @@ def test_shutdown_drains_both_active_and_queued_generation():
 
 
 @pytest.fixture
-def runtime_service():
+def runtime_service(tmp_path):
     chunks = {}
     for index, code in enumerate("abcd"):
         text = f"Documented procedure for {code}. " * 12
+        (tmp_path / f"{code}.md").write_text(text)
         chunks[index] = Chunk(
             chunk_id=f"{code}-1",
             document_id=f"{code}.md",
@@ -424,17 +426,18 @@ def runtime_service():
             start_offset=0,
             end_offset=len(text),
             metadata={},
-            text=text,
         )
     embedder = Mock()
     embedder.encode.side_effect = lambda query, **kwargs: SimpleNamespace(
         tolist=lambda: ["abcd".index(query[-1])]
     )
     database = Mock()
-    database.search.side_effect = lambda **kwargs: [chunks[kwargs["query"][0]]]
+    database.similarity_search.side_effect = lambda **kwargs: [
+        chunks[kwargs["query_embedding"][0]]
+    ]
     strategy = SimpleNamespace(rerank=Mock(side_effect=lambda query, pool: pool))
     runtime = RagRuntime(embedder, database, rerank_strategy=strategy)
-    return runtime, RetrievalOptions()
+    return runtime, RetrievalOptions(docs_root=tmp_path)
 
 
 def test_http_repeated_resolve_generates_each_answer(runtime_service, monkeypatch):
@@ -463,7 +466,7 @@ def test_http_repeated_resolve_generates_each_answer(runtime_service, monkeypatc
         ]
         assert client.get("/health/ready").json()["inference_ready"] is True
     assert generator.call_count == 2
-    assert runtime.database.search.call_count == 2
+    assert runtime.database.similarity_search.call_count == 2
 
 
 def test_http_reuses_runtime_and_retrieves_while_generations_are_busy(
@@ -557,7 +560,7 @@ def test_http_reuses_runtime_and_retrieves_while_generations_are_busy(
                     )
                     assert fourth.status_code == 503
                     assert "queue is full" in fourth.json()["detail"]
-                    assert runtime.database.search.call_count == 5
+                    assert runtime.database.similarity_search.call_count == 5
                     assert not started["c"].is_set()
                     assert app.state.backend is retained
                 finally:
@@ -615,7 +618,7 @@ def test_resolve_uses_only_question_for_retrieval_and_passes_report_to_generatio
     )
     runtime.rerank_strategy.rerank.assert_called_once()
     assert runtime.rerank_strategy.rerank.call_args.args[0] == report["question"]
-    filters = runtime.database.search.call_args.kwargs["filters"]
+    filters = runtime.database.similarity_search.call_args.kwargs["filters"]
     assert list(filters.active_fields()) == []
     generator.assert_called_once()
 
@@ -671,14 +674,14 @@ def test_backend_reports_transport_failure_and_recovers(runtime_service, monkeyp
             with pytest.raises(ServiceUnavailableError):
                 await backend.ask("Which procedure documents a", generate=True)
             assert not backend.health().ready
-            search = runtime.database.search.side_effect
-            runtime.database.search.side_effect = None
-            runtime.database.search.return_value = []
+            search = runtime.database.similarity_search.side_effect
+            runtime.database.similarity_search.side_effect = None
+            runtime.database.similarity_search.return_value = []
             assert (
                 await backend.ask("Which procedure documents b", generate=True)
             ).status == "insufficient_evidence"
             assert not backend.health().ready  # A refusal did not contact the model.
-            runtime.database.search.side_effect = search
+            runtime.database.similarity_search.side_effect = search
             assert (
                 await backend.ask("Which procedure documents a", generate=True)
             ).answer == "Recovered [E1]"
@@ -712,8 +715,8 @@ def test_no_evidence_returns_without_waiting_for_busy_generation(
             )
             try:
                 await wait(started)
-                runtime.database.search.side_effect = None
-                runtime.database.search.return_value = []
+                runtime.database.similarity_search.side_effect = None
+                runtime.database.similarity_search.return_value = []
                 refusal = await asyncio.wait_for(
                     backend.ask("Which procedure documents b", generate=True), 2
                 )
@@ -865,13 +868,13 @@ def test_request_id_reaches_retrieval_and_generation_workers(
 
     runtime, options = runtime_service
     observed = []
-    original_search = runtime.database.search.side_effect
+    original_search = runtime.database.similarity_search.side_effect
 
     def search(**kwargs):
         observed.append(("retrieval", request_id.get()))
         return original_search(**kwargs)
 
-    runtime.database.search.side_effect = search
+    runtime.database.similarity_search.side_effect = search
 
     def generate(*args, **kwargs):
         observed.append(("generation", request_id.get()))

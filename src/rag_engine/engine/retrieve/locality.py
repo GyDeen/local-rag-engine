@@ -2,8 +2,9 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
-from rag_engine.engine.rerank.candidate import RerankCandidate
+from rag_engine.engine.rerank.candidate import RerankCandidate, build_rerank_candidates
 from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
 
 EvidenceFits = Callable[[list[RerankCandidate]], bool]
@@ -14,6 +15,7 @@ def expand_local(
     lookup: Callable[[str], Chunk | None] | None,
     fits: EvidenceFits,
     filters: SearchFilters,
+    docs_root: str | Path,
 ) -> list[RerankCandidate]:
     selected: list[RerankCandidate] = []
 
@@ -74,18 +76,17 @@ def expand_local(
             ):
                 directions.remove(step)
                 continue
-            # Offsets refer to the source text, excluding the repeated table header.
+            (item,) = build_rerank_candidates([neighbor], docs_root=docs_root)
             left = step == -1
             edge = edges[step]
             if left:
-                text = neighbor.text[: max(0, edge - neighbor.start_offset)]
+                text = item.text[: max(0, edge - neighbor.start_offset)]
                 edges[step] = min(edge, neighbor.start_offset)
             else:
-                text = neighbor.text[max(0, edge - neighbor.start_offset) :]
+                text = item.text[max(0, edge - neighbor.start_offset) :]
                 edges[step] = max(edge, neighbor.end_offset)
             if text:
-                item = RerankCandidate(neighbor, neighbor.table_context + text)
-                ring.append((step, item))
+                ring.append((step, replace(item, text=text)))
         # At equal distance try the smaller indexed passage first. The final
         # decision uses the rendered prompt, since the index tokenizer can differ.
         ring.sort(

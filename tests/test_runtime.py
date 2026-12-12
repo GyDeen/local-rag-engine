@@ -28,9 +28,10 @@ def runtime_dependencies(tmp_path, monkeypatch):
     from rag_engine.engine.rerank.cross_encoder import strategy
 
     text = "Consult the documented procedure before resetting the worker. " * 6
+    (tmp_path / "manual.md").write_text(text)
     questions = ("How do I reset the worker?", "How do I clear the queue?")
     database = Mock()
-    database.search.return_value = [
+    database.similarity_search.return_value = [
         Chunk(
             chunk_id="manual-1",
             document_id="manual.md",
@@ -40,7 +41,6 @@ def runtime_dependencies(tmp_path, monkeypatch):
             start_offset=0,
             end_offset=len(text),
             metadata={},
-            text=text,
         )
     ]
     encoder = Mock()
@@ -75,7 +75,7 @@ def test_different_questions_reuse_resources_and_retrieve_fresh_evidence(
     runtime = RagRuntime.load()
     strategy_factory = Mock(side_effect=AssertionError("Reuse the runtime strategy"))
     monkeypatch.setattr(pipeline, "create_rerank_strategy", strategy_factory)
-    service = RagService(runtime)
+    service = RagService(runtime, RetrievalOptions(docs_root=deps.docs_root))
 
     results = [service.ask(question) for question in deps.questions]
 
@@ -88,7 +88,7 @@ def test_different_questions_reuse_resources_and_retrieve_fresh_evidence(
         factory.assert_called_once()
     assert deps.encoder.encode.call_count == 2
     assert deps.cross_encoder.predict.call_count == 2
-    assert deps.database.search.call_count == 2
+    assert deps.database.similarity_search.call_count == 2
     strategy_factory.assert_not_called()
     assert [result["question"] for result in results] == list(deps.questions)
     assert all(result["evidence"][0]["location"] == "manual.md" for result in results)
@@ -108,7 +108,7 @@ def test_runtime_accepts_and_reuses_a_custom_ranking_strategy(runtime_dependenci
         database=deps.database,
         rerank_strategy=strategy,
     )
-    service = RagService(runtime)
+    service = RagService(runtime, RetrievalOptions(docs_root=deps.docs_root))
     for question in deps.questions:
         assert service.retrieve_question(question).evidence
     assert runtime.rerank_strategy is strategy
@@ -119,7 +119,7 @@ def test_runtime_accepts_and_reuses_a_custom_ranking_strategy(runtime_dependenci
 def test_requests_do_not_share_candidate_scores_or_trace(runtime_dependencies):
     deps = runtime_dependencies
     runtime = RagRuntime.load()
-    service = RagService(runtime)
+    service = RagService(runtime, RetrievalOptions(docs_root=deps.docs_root))
     deps.cross_encoder.predict.side_effect = [[0.9], [0.2]]
     first = service.retrieve_question(deps.questions[0])
     second = service.retrieve_question(deps.questions[1])
@@ -164,6 +164,7 @@ def test_optional_strategies_never_load_cross_encoder(
     selected_strategy = runtime.rerank_strategy
     service = RagService(
         runtime,
+        RetrievalOptions(docs_root=deps.docs_root),
     )
     for question in deps.questions:
         result = service.retrieve_question(question)
@@ -190,9 +191,9 @@ def test_llm_runtime_follows_up_when_the_initial_evidence_is_insufficient(
     runtime_dependencies,
 ):
     deps = runtime_dependencies
-    [initial] = deps.database.search.return_value
+    [initial] = deps.database.similarity_search.return_value
     recovery = replace(initial, chunk_id="manual-2", section="Queue reset")
-    deps.database.search.side_effect = [[initial], [initial, recovery]]
+    deps.database.similarity_search.side_effect = [[initial], [initial, recovery]]
 
     def decision(id, *, sufficient, queries):
         return json.dumps(
@@ -218,7 +219,7 @@ def test_llm_runtime_follows_up_when_the_initial_evidence_is_insufficient(
         ]
     )
     runtime = RagRuntime.load(reranker="llm", llm_caller=caller)
-    service = RagService(runtime)
+    service = RagService(runtime, RetrievalOptions(docs_root=deps.docs_root))
 
     result = service.retrieve_question(deps.questions[0])
 
@@ -231,9 +232,9 @@ def test_llm_runtime_follows_up_when_the_initial_evidence_is_insufficient(
 
 def test_llm_runtime_accepts_a_custom_agentic_strategy(runtime_dependencies):
     deps = runtime_dependencies
-    [initial] = deps.database.search.return_value
+    [initial] = deps.database.similarity_search.return_value
     recovery = replace(initial, chunk_id="manual-2", section="Queue reset")
-    deps.database.search.side_effect = [[initial], [initial, recovery]]
+    deps.database.similarity_search.side_effect = [[initial], [initial, recovery]]
     follow_up = "queue reset procedure"
 
     def judge(query, candidates, **round_context):
@@ -263,7 +264,7 @@ def test_llm_runtime_accepts_a_custom_agentic_strategy(runtime_dependencies):
         rerank_strategy=strategy,
         file_limit=strategy.file_limit,
     )
-    service = RagService(runtime)
+    service = RagService(runtime, RetrievalOptions(docs_root=deps.docs_root))
 
     result = service.retrieve_question(deps.questions[0])
 
@@ -381,8 +382,11 @@ def test_service_validates_candidate_limits_against_fixed_file_cap(
 
 def test_runtime_file_cap_is_fixed_and_used_for_every_request(runtime_dependencies):
     deps = runtime_dependencies
-    first_chunk = deps.database.search.return_value[0]
-    deps.database.search.return_value.append(
+    first_chunk = deps.database.similarity_search.return_value[0]
+    (deps.docs_root / "second.md").write_text(
+        (deps.docs_root / "manual.md").read_text()
+    )
+    deps.database.similarity_search.return_value.append(
         replace(
             first_chunk,
             chunk_id="second-1",
@@ -392,7 +396,7 @@ def test_runtime_file_cap_is_fixed_and_used_for_every_request(runtime_dependenci
     )
     deps.cross_encoder.predict.return_value = [0.9, 0.8]
     runtime = RagRuntime.load(file_limit=1)
-    service = RagService(runtime)
+    service = RagService(runtime, RetrievalOptions(docs_root=deps.docs_root))
     for question in deps.questions:
         result = service.retrieve_question(question)
         assert {tuple(item.chunk.source_path) for item in result.evidence} == {
@@ -427,16 +431,10 @@ def test_evaluation_config_preserves_question_batch_path_and_cutoff(tmp_path):
 
     path = tmp_path / "config.json"
     path.write_text(
-        json.dumps(
-            {
-                "generation": {"cases": "batch.jsonl", "dense_weight": 0},
-                "evaluation": {"k": 2},
-            }
-        )
+        json.dumps({"generation": {"cases": "batch.jsonl"}, "evaluation": {"k": 2}})
     )
     config = load_config(path)
     assert config.generation.cases == "batch.jsonl"
-    assert config.generation.dense_weight == 0
     assert config.evaluation.k == 2
 
 
@@ -454,6 +452,11 @@ def test_batch_evaluation_accepts_questions_without_ids(
     )
     config = EvaluationConfig()
     config.generation.cases = str(cases_file if not override_cases else "unused.jsonl")
+    monkeypatch.setattr(
+        run_all,
+        "RetrievalOptions",
+        lambda **kwargs: RetrievalOptions(docs_root=deps.docs_root, **kwargs),
+    )
     caller = Mock(
         return_value=json.dumps(
             {"status": "answered", "answer": "Grounded guidance [E1]"}

@@ -1,9 +1,6 @@
 import json
-import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import closing, nullcontext
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from threading import Lock
 from typing import Any
 
 import chromadb
@@ -14,41 +11,31 @@ from rag_engine.exceptions import DatabaseError, SourceDocumentError
 from rag_engine.logging_config import log_operation
 from rag_engine.settings import DEFAULT_COLLECTION_NAME, DEFAULT_DATABASE_PATH
 
-from .base import ChunkStore
-from .database_metadata_model import Chunk, SearchFilters, require_chunk_text
-from .lexical import LexicalIndex, update_lexical_index
+from .base import VectorDatabaseAdapter
+from .database_metadata_model import Chunk, SearchFilters
 
 DEFAULT_CHROMA_DATABASE_PATH = DEFAULT_DATABASE_PATH
 DEFAULT_CHROMA_COLLECTION_NAME = DEFAULT_COLLECTION_NAME
-RRF_RANK_CONSTANT = 60
 
 
-class ChromaDatabaseAdapter(ChunkStore):
+class ChromaVectorDatabase(VectorDatabaseAdapter):
     """Translate the project's vector database interface into Chroma calls."""
 
     def __init__(
         self,
         client: ClientAPI,
         collection_name: str = DEFAULT_CHROMA_COLLECTION_NAME,
-        database_path: str | Path | None = None,
     ) -> None:
 
         self._collection = client.get_collection(
             name=collection_name,
             embedding_function=None,
         )
-        self._lexical_path = (
-            Path(database_path) / f"lexical-{self._collection.id}.sqlite3"
-            if database_path is not None
-            else None
-        )
-        self._lexical_index: LexicalIndex | None = None
-        self._hybrid_lock = Lock()
 
     @log_operation(
         "Vector database upsert",
         error_type=DatabaseError,
-        handled_errors=(ChromaError, sqlite3.Error, OSError, RuntimeError),
+        handled_errors=(ChromaError, OSError, RuntimeError),
     )
     def upsert_chunks(self, chunks: Sequence[Chunk]) -> None:
         """Insert new chunks or replace existing chunks with the same IDs."""
@@ -56,45 +43,23 @@ class ChromaDatabaseAdapter(ChunkStore):
         if not chunks:
             return
 
-        with (
-            self._hybrid_lock,
-            self._lexical_update([(c.chunk_id, c.text) for c in chunks]),
-        ):
-            self._invalidate_lexical_index()
-            self._collection.upsert(
-                ids=[chunk.chunk_id for chunk in chunks],
-                embeddings=[chunk.embedding for chunk in chunks],
-                documents=[self._serialize_chunk_info(chunk) for chunk in chunks],
-                metadatas=[chunk.metadata or None for chunk in chunks],
-            )
+        self._collection.upsert(
+            ids=[chunk.chunk_id for chunk in chunks],
+            embeddings=[chunk.embedding for chunk in chunks],
+            documents=[self._serialize_chunk_info(chunk) for chunk in chunks],
+            metadatas=[chunk.metadata or None for chunk in chunks],
+        )
 
     @log_operation(
         "Vector database delete",
         error_type=DatabaseError,
-        handled_errors=(ChromaError, sqlite3.Error, OSError, RuntimeError),
+        handled_errors=(ChromaError, OSError, RuntimeError),
     )
     def delete_chunks(self, chunk_ids: Sequence[str]) -> None:
         """Delete all chunks whose IDs are supplied."""
 
         if chunk_ids:
-            with (
-                self._hybrid_lock,
-                self._lexical_update([(chunk_id, None) for chunk_id in chunk_ids]),
-            ):
-                self._invalidate_lexical_index()
-                self._collection.delete(ids=list(chunk_ids))
-
-    def _lexical_update(self, changes: Sequence[tuple[str, str | None]]):
-        if self._lexical_path is None:
-            return nullcontext()
-        return update_lexical_index(
-            self._lexical_path, changes, self._stored_passages, self._collection.count
-        )
-
-    def _invalidate_lexical_index(self) -> None:
-        if self._lexical_index is not None:
-            self._lexical_index.close()
-            self._lexical_index = None
+            self._collection.delete(ids=list(chunk_ids))
 
     @log_operation(
         "Vector database lookup",
@@ -125,31 +90,23 @@ class ChromaDatabaseAdapter(ChunkStore):
             document=(result["documents"] or [None])[0],
         )
 
-    def search(
-        self,
-        query: Sequence[float],
-        filters: SearchFilters,
-        limit: int = 5,
-    ) -> list[Chunk]:
-        """Return the nearest chunks after applying optional metadata filters."""
-        return [chunk for chunk, _ in self.search_with_scores(query, filters, limit)]
-
     @log_operation(
         "Vector database search",
         error_type=DatabaseError,
         handled_errors=(ChromaError, OSError, RuntimeError),
     )
-    def search_with_scores(
+    def similarity_search(
         self,
-        query: Sequence[float],
+        query_embedding: Sequence[float],
         filters: SearchFilters,
         limit: int = 5,
-    ) -> list[tuple[Chunk, float]]:
-        """Return the nearest chunks with cosine similarity scaled to [0, 1]."""
+    ) -> list[Chunk]:
+        """Return the nearest chunks after applying optional metadata filters."""
+
         arguments: dict[str, Any] = {
-            "query_embeddings": [list(query)],
+            "query_embeddings": [list(query_embedding)],
             "n_results": limit,
-            "include": ["documents", "metadatas", "embeddings", "distances"],
+            "include": ["documents", "metadatas", "embeddings"],
         }
 
         where = self._extract_filters(filters)
@@ -163,125 +120,22 @@ class ChromaDatabaseAdapter(ChunkStore):
         if result["embeddings"] is None:
             raise DatabaseError("Chroma did not return the requested embedding")
         embeddings = result["embeddings"][0]
-        if result["distances"] is None:
-            raise DatabaseError("Chroma did not return the requested distances")
-        distances = result["distances"][0]
 
         return [
-            (
-                self._to_chunk(
-                    chunk_id=chunk_id,
-                    metadata=metadata or {},
-                    embedding=embedding,
-                    document=document,
-                ),
-                max(0.0, min(1.0, 1.0 - distance / 2)),
+            self._to_chunk(
+                chunk_id=chunk_id,
+                metadata=metadata or {},
+                embedding=embedding,
+                document=document,
             )
-            for chunk_id, document, metadata, embedding, distance in zip(
+            for chunk_id, document, metadata, embedding in zip(
                 ids,
                 documents,
                 metadatas,
                 embeddings,
-                distances,
                 strict=True,
             )
         ]
-
-    @log_operation(
-        "Hybrid database search",
-        error_type=DatabaseError,
-        handled_errors=(ChromaError, sqlite3.Error, OSError, RuntimeError),
-    )
-    def hybrid_search(
-        self,
-        query: str,
-        query_embedding: Sequence[float],
-        filters: SearchFilters,
-        limit: int,
-    ) -> list[tuple[Chunk, float]]:
-        """Fuse BM25 and dense ranks and return scores scaled to [0, 1]."""
-        if limit < 1:
-            raise ValueError("limit must be at least 1")
-
-        with self._hybrid_lock:
-            dense = self.search(query_embedding, filters, limit)
-            where = self._extract_filters(filters)
-            allowed_ids = (
-                set(self._collection.get(where=where, include=[])["ids"])
-                if where is not None
-                else None
-            )
-            path = self._lexical_path
-            if path is not None and not path.is_file():
-                path = None
-            if self._lexical_index is None or self._lexical_index.path != path:
-                self._invalidate_lexical_index()
-                self._lexical_index = (
-                    LexicalIndex(path=path)
-                    if path is not None
-                    else LexicalIndex(self._stored_passages())
-                )
-
-            lexical = self._lexical_index.search(
-                query, filters=allowed_ids, limit=limit
-            )
-            if lexical is None:
-                # Recover reads after an interrupted write using Chroma's current text.
-                with closing(
-                    LexicalIndex(passages=self._stored_passages())
-                ) as fallback:
-                    lexical = (
-                        fallback.search(query, filters=allowed_ids, limit=limit) or []
-                    )
-
-            by_id = {chunk.chunk_id: chunk for chunk in dense}
-            scores: dict[str, float] = {}
-            for hits in (by_id, lexical):
-                for rank, chunk_id in enumerate(hits, start=1):
-                    scores[chunk_id] = scores.get(chunk_id, 0.0) + 1 / (
-                        RRF_RANK_CONSTANT + rank
-                    )
-            fused_ids = sorted(scores, key=scores.__getitem__, reverse=True)[:limit]
-            missing_ids = [chunk_id for chunk_id in fused_ids if chunk_id not in by_id]
-            if missing_ids:
-                by_id.update(self._load_lexical_hits(missing_ids))
-            # Both rankings putting a chunk first gives the maximum RRF score.
-            max_score = 2 / (RRF_RANK_CONSTANT + 1)
-            return [
-                (by_id[chunk_id], scores[chunk_id] / max_score)
-                for chunk_id in fused_ids
-                if chunk_id in by_id
-            ]
-
-    def _stored_passages(self) -> Iterator[tuple[str, str]]:
-        batch_size = 1000
-        for offset in range(0, self._collection.count(), batch_size):
-            batch = self._collection.get(
-                limit=batch_size, offset=offset, include=["documents"]
-            )
-            for chunk_id, document in zip(
-                batch["ids"], batch["documents"] or [], strict=True
-            ):
-                text = json.loads(document).get("text") if document else None
-                if text:
-                    yield chunk_id, text
-
-    def _load_lexical_hits(self, chunk_ids: list[str]) -> dict[str, Chunk]:
-        result = self._collection.get(
-            ids=chunk_ids, include=["documents", "metadatas", "embeddings"]
-        )
-        if result["embeddings"] is None:
-            raise DatabaseError("Chroma did not return the requested embeddings")
-        return {
-            chunk_id: self._to_chunk(chunk_id, embedding, metadata or {}, document)
-            for chunk_id, document, metadata, embedding in zip(
-                result["ids"],
-                result["documents"] or [],
-                result["metadatas"] or [],
-                result["embeddings"],
-                strict=True,
-            )
-        }
 
     @staticmethod
     def _serialize_chunk_info(chunk: Chunk) -> str:
@@ -332,6 +186,10 @@ class ChromaDatabaseAdapter(ChunkStore):
                 "into a fresh collection."
             )
         chunk_info = json.loads(document)
+        if "text" not in chunk_info:
+            raise SourceDocumentError(
+                "Rebuild the legacy index into a fresh collection."
+            )
         return Chunk(
             chunk_id=chunk_id,
             embedding=[float(value) for value in embedding],
@@ -340,7 +198,7 @@ class ChromaDatabaseAdapter(ChunkStore):
             section=chunk_info["section"],
             start_offset=chunk_info["start_offset"],
             end_offset=chunk_info["end_offset"],
-            text=require_chunk_text(chunk_info.get("text"), chunk_id),
+            text=chunk_info["text"],
             metadata=dict(metadata),
             token_count=chunk_info.get("token_count"),
             table_context=chunk_info.get("table_context", ""),
@@ -350,7 +208,7 @@ class ChromaDatabaseAdapter(ChunkStore):
 def create_chroma_database(
     database_path: str | Path = DEFAULT_CHROMA_DATABASE_PATH,
     collection_name: str = DEFAULT_CHROMA_COLLECTION_NAME,
-) -> ChunkStore:
+) -> VectorDatabaseAdapter:
     """Create a new collection; reject existing collections without changing them."""
 
     client = chromadb.PersistentClient(path=str(Path(database_path)))
@@ -359,17 +217,16 @@ def create_chroma_database(
         configuration={"hnsw": {"space": "cosine"}},
         embedding_function=None,
     )
-    return ChromaDatabaseAdapter(
+    return ChromaVectorDatabase(
         client=client,
         collection_name=collection_name,
-        database_path=database_path,
     )
 
 
 def open_chroma_database(
     database_path: str | Path = DEFAULT_CHROMA_DATABASE_PATH,
     collection_name: str = DEFAULT_CHROMA_COLLECTION_NAME,
-) -> ChunkStore:
+) -> VectorDatabaseAdapter:
     """Open an indexed collection without creating a database or collection."""
 
     path = Path(database_path)
@@ -379,7 +236,7 @@ def open_chroma_database(
         )
     client = chromadb.PersistentClient(path=str(path))
     try:
-        database = ChromaDatabaseAdapter(client, collection_name, database_path=path)
+        database = ChromaVectorDatabase(client, collection_name)
     except NotFoundError as error:
         raise ValueError(
             f"Collection {collection_name!r} does not exist. "

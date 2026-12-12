@@ -5,24 +5,24 @@ from typing import Any
 from rag_engine.logging_config import log_operation
 from rag_engine.settings import DEFAULT_DATABASE_BACKEND
 
-from .base import ChunkSearch, ChunkStore
+from .base import VectorDatabaseAdapter, VectorSearch
 
 
 @dataclass(frozen=True)
 class DatabaseBackend:
     """Separate factories for creating a new index and opening an existing one."""
 
-    create: Callable[..., ChunkStore]
-    open: Callable[..., ChunkSearch]
+    create: Callable[..., VectorDatabaseAdapter]
+    open: Callable[..., VectorSearch]
 
 
-def _create_chroma(**settings: Any) -> ChunkStore:
+def _create_chroma(**settings: Any) -> VectorDatabaseAdapter:
     from .Chroma_API import create_chroma_database
 
     return create_chroma_database(**settings)
 
 
-def _open_chroma(**settings: Any) -> ChunkSearch:
+def _open_chroma(**settings: Any) -> VectorSearch:
     from .Chroma_API import open_chroma_database
 
     return open_chroma_database(**settings)
@@ -40,8 +40,8 @@ def _normalize_backend_name(backend: str) -> str:
 
 def register_database_backend(
     backend: str,
-    builder: Callable[..., ChunkStore],
-    opener: Callable[..., ChunkSearch],
+    builder: Callable[..., VectorDatabaseAdapter],
+    opener: Callable[..., VectorSearch],
     *,
     replace: bool = False,
 ) -> None:
@@ -75,7 +75,7 @@ def get_database_backend(backend: str) -> DatabaseBackend:
 def open_database(
     backend: str = DEFAULT_DATABASE_BACKEND,
     **settings: Any,
-) -> ChunkSearch:
+) -> VectorSearch:
     """Open an existing index; backend openers must never create or populate it."""
 
     return get_database_backend(backend).open(**settings)
