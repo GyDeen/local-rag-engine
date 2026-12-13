@@ -106,7 +106,7 @@ def _local_chunks(
                 else:
                     ring.append((step, item))
             if prefer_shorter:
-                ring.sort(key=lambda pair: pair[1].token_count or len(pair[1].text))
+                ring.sort(key=lambda pair: pair[1].token_count)
             for step, item in ring:
                 seen.add(item.chunk_id)
                 yield item, step < 0

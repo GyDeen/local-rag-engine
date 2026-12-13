@@ -33,6 +33,7 @@ def chunk(key, path="manual.md", text="Documented procedure"):
         start_offset=0,
         end_offset=len(text),
         text=text,
+        token_count=len(text.split()) + 2,
         metadata={},
     )
 
@@ -51,6 +52,7 @@ def slice_chunk(key, document, start, end, path="manual.md", section="Procedure"
         start_offset=start,
         end_offset=end,
         text=document[start:end],
+        token_count=len(document[start:end].split()) + 2,
         metadata={},
     )
 

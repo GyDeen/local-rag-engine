@@ -25,9 +25,8 @@ def expand(chunks, anchor, fits, filters=SearchFilters()):
     return expand_local([anchor], lookup.get, fits, filters, file_limit=1)
 
 
-def test_index_neighbors_outside_shortlist_overlap_and_legacy_counts():
+def test_index_neighbors_outside_shortlist_overlap():
     chunks = [chunk(i, text, i * 2) for i, text in enumerate(("abc", "cde", "efg"))]
-    chunks[0].token_count = None
     result = expand(chunks, chunks[1], lambda items: True)
     assert [x.text for x in result] == ["cde", "ab", "fg"]
     assert [x.chunk.chunk_id for x in result] == ["manual#1", "manual#0", "manual#2"]

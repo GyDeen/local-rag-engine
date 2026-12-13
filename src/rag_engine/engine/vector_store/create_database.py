@@ -96,13 +96,6 @@ def create_database(
     docs_path = Path(docs_root).resolve()
     if not docs_path.is_dir():
         raise FileNotFoundError(f"Documentation directory does not exist: {docs_path}")
-    legacy_options = {"chunk_size", "overlap", "minimum_chunk_size"} & settings.keys()
-    if legacy_options:
-        names = ", ".join(sorted(legacy_options))
-        raise ValueError(
-            f"Character-based indexing options ({names}) were removed; use "
-            "max_chunk_tokens and overlap_tokens"
-        )
     effective_max = getattr(embedder, "max_seq_length", None)
     if type(effective_max) is not int or effective_max < 1:
         raise ValueError("Embedder must expose a positive integer max_seq_length")

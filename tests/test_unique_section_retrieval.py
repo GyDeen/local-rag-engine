@@ -21,6 +21,7 @@ def _chunk(chunk_id: str, source_path: str, section: str, start: int = 0) -> Chu
         end_offset=start + len(text),
         metadata={},
         text=text,
+        token_count=len(text.split()) + 2,
     )
 
 

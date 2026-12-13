@@ -84,8 +84,8 @@ Use `--no-hybrid-search` or set `generation.hybrid_search` to `false` in
 evaluation JSON to retrieve by dense similarity alone. Indexing writes an FTS5
 file (`lexical-<collection-id>.sqlite3`) in the Chroma database directory and
 updates it with each chunk batch. Hybrid search reopens that file across runs.
-Older collections without the file use the in-memory index until the next
-chunk write backfills the persistent index.
+Hybrid search and chunk writes require this file. If it is missing, build a
+fresh collection. Dense-only reads can still use the stored vectors.
 
 ## Chunk sizing
 
@@ -95,10 +95,9 @@ configured cross-encoder. Set `--max-chunk-tokens` within that limit.
 blocks. Use `--reranker none` to use only the embedder's token budget.
 
 Build a fresh collection to apply chunking changes and set `RAG_COLLECTION`
-to the new collection. Older collections can still be read. Rebuild to add
-token counts to chunks indexed before that field was introduced. Replace older
-`--chunk-size` and `--overlap` options with the token flags and drop
-`--minimum-chunk-size`.
+to the new collection. Each record requires a positive token count and the
+complete indexed text. See [PDF page boundaries](docs/ingestion.md#pdf-page-boundaries)
+for citation requirements.
 
 ## Index and filter document metadata
 

@@ -30,6 +30,7 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
         start_offset=0,
         end_offset=16,
         text="Reset the alarm.",
+        token_count=5,
         metadata={},
     )
     retrieval = RetrievalResult(
@@ -139,6 +140,7 @@ def _make_fresh_harness(tmp_path, monkeypatch):
         start_offset=0,
         end_offset=16,
         text="Reset the alarm.",
+        token_count=5,
         metadata={},
     )
     retrieval = RetrievalResult(

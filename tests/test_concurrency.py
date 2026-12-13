@@ -425,6 +425,7 @@ def runtime_service():
             end_offset=len(text),
             metadata={},
             text=text,
+            token_count=len(text.split()) + 2,
         )
     embedder = Mock()
     embedder.encode.side_effect = lambda query, **kwargs: SimpleNamespace(

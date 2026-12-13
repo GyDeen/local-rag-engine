@@ -42,7 +42,18 @@ class Chunk:
     metadata: dict[str, MetadataValue]
     # Indexed text may include a generated prefix outside the source offsets.
     text: str
-    token_count: int | None = None
+    token_count: int
+
+    def __post_init__(self) -> None:
+        if type(self.token_count) is not int or self.token_count < 1:
+            raise SourceDocumentError(
+                f"Chunk {self.chunk_id!r} requires a positive token_count"
+            )
+        pages = self.metadata.get("source_pages")
+        if pages is not None and (not isinstance(pages, list) or len(pages) != 1):
+            raise SourceDocumentError(
+                f"Chunk {self.chunk_id!r} must reference a single page"
+            )
 
 
 @dataclass(slots=True, frozen=True)

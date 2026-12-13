@@ -41,6 +41,7 @@ def runtime_dependencies(tmp_path, monkeypatch):
             end_offset=len(text),
             metadata={},
             text=text,
+            token_count=len(text.split()) + 2,
         )
     ]
     encoder = Mock()

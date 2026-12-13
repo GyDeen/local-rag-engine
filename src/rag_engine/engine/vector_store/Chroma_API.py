@@ -16,11 +16,20 @@ from rag_engine.settings import DEFAULT_COLLECTION_NAME, DEFAULT_DATABASE_PATH
 
 from .base import ChunkStore
 from .database_metadata_model import Chunk, SearchFilters, require_chunk_text
-from .lexical import LexicalIndex, update_lexical_index
+from .lexical import LexicalIndex, create_lexical_index, update_lexical_index
 
 DEFAULT_CHROMA_DATABASE_PATH = DEFAULT_DATABASE_PATH
 DEFAULT_CHROMA_COLLECTION_NAME = DEFAULT_COLLECTION_NAME
 RRF_RANK_CONSTANT = 60
+_RECORD_FIELDS = (
+    "document_id",
+    "source_path",
+    "section",
+    "start_offset",
+    "end_offset",
+    "text",
+    "token_count",
+)
 
 
 class ChromaDatabaseAdapter(ChunkStore):
@@ -64,7 +73,7 @@ class ChromaDatabaseAdapter(ChunkStore):
             self._collection.upsert(
                 ids=[chunk.chunk_id for chunk in chunks],
                 embeddings=[chunk.embedding for chunk in chunks],
-                documents=[self._serialize_chunk_info(chunk) for chunk in chunks],
+                documents=[self._encode_record(chunk) for chunk in chunks],
                 metadatas=[chunk.metadata or None for chunk in chunks],
             )
 
@@ -87,9 +96,7 @@ class ChromaDatabaseAdapter(ChunkStore):
     def _lexical_update(self, changes: Sequence[tuple[str, str | None]]):
         if self._lexical_path is None:
             return nullcontext()
-        return update_lexical_index(
-            self._lexical_path, changes, self._stored_passages, self._collection.count
-        )
+        return update_lexical_index(self._lexical_path, changes, self._stored_passages)
 
     def _invalidate_lexical_index(self) -> None:
         if self._lexical_index is not None:
@@ -213,7 +220,7 @@ class ChromaDatabaseAdapter(ChunkStore):
             )
             path = self._lexical_path
             if path is not None and not path.is_file():
-                path = None
+                raise DatabaseError("Missing BM25 index. Rebuild the collection.")
             if self._lexical_index is None or self._lexical_index.path != path:
                 self._invalidate_lexical_index()
                 self._lexical_index = (
@@ -262,7 +269,7 @@ class ChromaDatabaseAdapter(ChunkStore):
             for chunk_id, document in zip(
                 batch["ids"], batch["documents"] or [], strict=True
             ):
-                text = json.loads(document).get("text") if document else None
+                text = self._decode_record(document, chunk_id)["text"]
                 if text:
                     yield chunk_id, text
 
@@ -284,21 +291,31 @@ class ChromaDatabaseAdapter(ChunkStore):
         }
 
     @staticmethod
-    def _serialize_chunk_info(chunk: Chunk) -> str:
+    def _encode_record(chunk: Chunk) -> str:
         """Persist chunk properties separately from filterable metadata."""
 
-        return json.dumps(
-            {
-                "document_id": chunk.document_id,
-                "source_path": chunk.source_path,
-                "section": chunk.section,
-                "start_offset": chunk.start_offset,
-                "end_offset": chunk.end_offset,
-                "text": chunk.text,
-                "token_count": chunk.token_count,
-                "table_context": chunk.table_context,
-            }
-        )
+        return json.dumps({key: getattr(chunk, key) for key in _RECORD_FIELDS})
+
+    @staticmethod
+    def _decode_record(document: str | None, chunk_id: str) -> dict[str, Any]:
+        """Expose one text field to vector retrieval and lexical indexing."""
+        if document is None:
+            raise SourceDocumentError(
+                "Stored chunk properties are missing. Rebuild the index "
+                "into a fresh collection."
+            )
+        try:
+            record = json.loads(document)
+        except json.JSONDecodeError as error:
+            raise SourceDocumentError(
+                f"Invalid JSON for chunk {chunk_id!r}. Rebuild the index."
+            ) from error
+        if not isinstance(record, dict) or record.keys() != set(_RECORD_FIELDS):
+            raise SourceDocumentError(
+                f"Invalid record for chunk {chunk_id!r}. Rebuild the index."
+            )
+        require_chunk_text(record["text"], chunk_id)
+        return record
 
     @staticmethod
     def _extract_filters(filters: SearchFilters) -> dict[str, Any] | None:
@@ -326,24 +343,12 @@ class ChromaDatabaseAdapter(ChunkStore):
     ) -> Chunk:
         """Reconstruct a complete chunk from its separately stored fields."""
 
-        if document is None:
-            raise SourceDocumentError(
-                "Stored chunk properties are missing. Rebuild the index "
-                "into a fresh collection."
-            )
-        chunk_info = json.loads(document)
+        chunk_info = ChromaDatabaseAdapter._decode_record(document, chunk_id)
         return Chunk(
             chunk_id=chunk_id,
             embedding=[float(value) for value in embedding],
-            document_id=chunk_info["document_id"],
-            source_path=chunk_info["source_path"],
-            section=chunk_info["section"],
-            start_offset=chunk_info["start_offset"],
-            end_offset=chunk_info["end_offset"],
-            text=require_chunk_text(chunk_info.get("text"), chunk_id),
             metadata=dict(metadata),
-            token_count=chunk_info.get("token_count"),
-            table_context=chunk_info.get("table_context", ""),
+            **chunk_info,
         )
 
 
@@ -359,11 +364,13 @@ def create_chroma_database(
         configuration={"hnsw": {"space": "cosine"}},
         embedding_function=None,
     )
-    return ChromaDatabaseAdapter(
+    database = ChromaDatabaseAdapter(
         client=client,
         collection_name=collection_name,
         database_path=database_path,
     )
+    create_lexical_index(database._lexical_path)
+    return database
 
 
 def open_chroma_database(

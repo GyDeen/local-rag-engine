@@ -122,19 +122,37 @@ def test_lexical_updates_are_visible_to_an_existing_reader(tmp_path, source_docs
         assert reader.search("thermocouple", filters=None, limit=10) == []
 
 
-def test_legacy_collection_backfills_on_write(tmp_path, source_docs):
+def test_missing_bm25_index_requires_rebuild(tmp_path, source_docs):
+    from rag_engine.exceptions import DatabaseError
+
     path = tmp_path / "index"
     create_database(FakeEmbedder(), source_docs, database_path=path)
     database = open_database(database_path=path)
     database._lexical_path.unlink()
     original = database.get_chunk_by_id("manual.md#0")
-    hits = database.hybrid_search("reset", original.embedding, SearchFilters(), 1)
-    assert hits[0][0].chunk_id == original.chunk_id
+    with pytest.raises(DatabaseError, match="BM25"):
+        database.hybrid_search("reset", original.embedding, SearchFilters(), 1)
+    with pytest.raises(DatabaseError, match="BM25"):
+        database.upsert_chunks([original])
     assert not database._lexical_path.exists()
-    database.upsert_chunks([replace(original, chunk_id="new", text="thermocouple")])
-    with closing(LexicalIndex(path=database._lexical_path)) as reader:
-        assert reader.search("reset", filters=None, limit=10) == [original.chunk_id]
-        assert reader.search("thermocouple", filters=None, limit=10) == ["new"]
+
+
+def test_invalid_bm25_state_does_not_trigger_recovery(tmp_path, source_docs):
+    import sqlite3
+
+    from rag_engine.exceptions import DatabaseError
+
+    path = tmp_path / "index"
+    create_database(FakeEmbedder(), source_docs, database_path=path)
+    database = open_database(database_path=path)
+    with closing(sqlite3.connect(database._lexical_path)) as connection:
+        connection.execute("PRAGMA user_version = 0")
+    original = database.get_chunk_by_id("manual.md#0")
+    with pytest.raises(DatabaseError, match="Invalid BM25"):
+        database.hybrid_search("reset", original.embedding, SearchFilters(), 1)
+    with pytest.raises(DatabaseError, match="Invalid BM25"):
+        database.delete_chunks([original.chunk_id])
+    assert database.get_chunk_by_id(original.chunk_id) == original
 
 
 def test_next_write_repairs_an_interrupted_lexical_update(
@@ -204,6 +222,7 @@ def test_cross_encoder_blends_stage_one_scores_only_after_hybrid_search(
                 start_offset=i * 64,
                 end_offset=i * 64 + len(text),
                 text=text,
+                token_count=len(text.split()) + 2,
                 metadata={"product": product, "source_pages": [7]},
             )
             for i, (chunk_id, vector, text, product) in enumerate(passages)
@@ -403,7 +422,10 @@ def test_index_respects_both_model_windows(tmp_path, source_docs, monkeypatch):
     assert load_config.call_args.args == ("model/cross-encoder",)
 
 
-def test_index_can_read_chunks_written_before_token_counts(tmp_path, source_docs):
+@pytest.mark.parametrize("invalid_count", [None, 0, -1, True, "5"])
+def test_index_requires_token_counts(tmp_path, source_docs, invalid_count):
+    from rag_engine.exceptions import SourceDocumentError
+
     path = tmp_path / "index"
     create_database(FakeEmbedder(), source_docs, database_path=path)
     collection = chromadb.PersistentClient(path=str(path)).get_collection(
@@ -411,7 +433,7 @@ def test_index_can_read_chunks_written_before_token_counts(tmp_path, source_docs
     )
     record = collection.get(ids=["manual.md#0"], include=["documents", "embeddings"])
     stored = json.loads(record["documents"][0])
-    del stored["token_count"]
+    stored["token_count"] = invalid_count
     collection.update(
         ids=record["ids"],
         embeddings=record["embeddings"],
@@ -419,7 +441,8 @@ def test_index_can_read_chunks_written_before_token_counts(tmp_path, source_docs
     )
 
     database = open_database(database_path=path)
-    assert database.get_chunk_by_id("manual.md#0").token_count is None
+    with pytest.raises(SourceDocumentError, match="token_count"):
+        database.get_chunk_by_id("manual.md#0")
 
 
 def test_missing_embedder_prompt_does_not_create_database(tmp_path, source_docs):
@@ -428,20 +451,6 @@ def test_missing_embedder_prompt_does_not_create_database(tmp_path, source_docs)
     path = tmp_path / "index"
     with pytest.raises(ValueError, match="default_prompt_name"):
         create_database(embedder, source_docs, database_path=path)
-    assert not path.exists()
-
-
-@pytest.mark.parametrize(
-    "legacy_option", ["chunk_size", "overlap", "minimum_chunk_size"]
-)
-def test_legacy_builder_options_do_not_create_database(
-    tmp_path, source_docs, legacy_option
-):
-    path = tmp_path / "index"
-    with pytest.raises(ValueError, match="Character-based indexing options"):
-        create_database(
-            FakeEmbedder(), source_docs, database_path=path, **{legacy_option: 10}
-        )
     assert not path.exists()
 
 
@@ -650,30 +659,20 @@ def test_table_headers_survive_embedding_storage_and_evidence(tmp_path):
     assert "table_context" not in to_stored(last_passage)
 
 
-def test_legacy_header_is_folded_into_text_once():
+@pytest.mark.parametrize("field", ["token_count", "text", "section"])
+def test_incomplete_record_requires_rebuild(field):
     from rag_engine.engine.vector_store.Chroma_API import ChromaDatabaseAdapter
-    from rag_engine.engine.vector_store.chroma_records import (
-        decode_record,
-        encode_record,
-    )
+    from rag_engine.exceptions import SourceDocumentError
 
-    stored = json.dumps(
-        {
-            "document_id": "manual",
-            "source_path": ["manual"],
-            "section": "Items",
-            "start_offset": 42,
-            "end_offset": 45,
-            "text": "red",
-            "table_context": "Colour: ",
-        }
+    record = dict(
+        document_id="manual",
+        source_path=["manual"],
+        section="Items",
+        start_offset=42,
+        end_offset=45,
+        text="red",
+        token_count=1,
     )
-    chunk = ChromaDatabaseAdapter._to_chunk("manual#3", [], {}, stored)
-    assert chunk.text == "Colour: red"
-    assert (chunk.start_offset, chunk.end_offset) == (42, 45)
-    assert "table_context" not in decode_record(stored, "manual#3")
-    record = encode_record(chunk)
-    assert "table_context" not in json.loads(record)
-    assert (
-        ChromaDatabaseAdapter._to_chunk("manual#3", [], {}, record).text == chunk.text
-    )
+    del record[field]
+    with pytest.raises(SourceDocumentError, match="Rebuild"):
+        ChromaDatabaseAdapter._to_chunk("manual#3", [], {}, json.dumps(record))

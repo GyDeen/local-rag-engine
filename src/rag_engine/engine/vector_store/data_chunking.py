@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -501,6 +502,22 @@ def _first_h1_title(text: str) -> str | None:
     return None
 
 
+def _page_ranges(text: str, spans: Sequence[Mapping[str, int]], document_id: str):
+    """Validate manifest offsets so stale boundaries cannot silently drop text."""
+    if not spans:
+        yield 0, len(text), None
+        return
+    previous = 0
+    for span in spans:
+        start, end = span["start"], span["end"]
+        if not previous <= start < end <= len(text) or text[previous:start].strip():
+            raise ValueError(f"Invalid page spans for {document_id}")
+        yield start, end, span["page"]
+        previous = end
+    if text[previous:].strip():
+        raise ValueError(f"Incomplete page spans for {document_id}")
+
+
 def chunk_markdown_file(
     file_path: str | Path,
     docs_root: str | Path,
@@ -509,6 +526,7 @@ def chunk_markdown_file(
     max_chunk_tokens: int = DEFAULT_MAX_CHUNK_TOKENS,
     overlap_tokens: int = 0,
     document_metadata: Mapping[str, MetadataValue] | None = None,
+    page_spans: Sequence[Mapping[str, int]] = (),
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
 ) -> list[Chunk]:
     """Split one Markdown file into section-local, token-budgeted chunks."""
@@ -546,8 +564,6 @@ def chunk_markdown_file(
     }
     heading_stack: list[tuple[int, str]] = []
     chunks: list[Chunk] = []
-    section_start = 0
-    line_offset = 0
     active_fence: FenceMarker | None = None
 
     def flush_section(end_offset: int) -> None:
@@ -577,33 +593,38 @@ def chunk_markdown_file(
                 )
             )
 
-    for line in text.splitlines(keepends=True):
-        if active_fence is None:
-            opener = _parse_fence_marker(line)
-            if opener is None:
-                level = get_heading_level(line)
+    # Page breaks reset the token and overlap budgets, not the heading hierarchy.
+    for start, end, page in _page_ranges(text, page_spans, document_id):
+        section_start = line_offset = start
+        if page is not None:
+            metadata["source_pages"] = [page]
+        for line in text[start:end].splitlines(keepends=True):
+            if active_fence is None:
+                opener = _parse_fence_marker(line)
+                if opener is None:
+                    level = get_heading_level(line)
+                else:
+                    active_fence = opener
+                    level = None
             else:
-                active_fence = opener
                 level = None
-        else:
-            level = None
-            if _closes_fence(line, active_fence):
-                active_fence = None
+                if _closes_fence(line, active_fence):
+                    active_fence = None
 
-        if level is not None:
-            if line_offset > section_start:
-                flush_section(line_offset)
+            if level is not None:
+                if line_offset > section_start:
+                    flush_section(line_offset)
 
-            title = get_heading_text(line) or ""
-            while heading_stack and heading_stack[-1][0] >= level:
-                heading_stack.pop()
-            heading_stack.append((level, title))
+                title = get_heading_text(line) or ""
+                while heading_stack and heading_stack[-1][0] >= level:
+                    heading_stack.pop()
+                heading_stack.append((level, title))
 
-            section_start = line_offset
+                section_start = line_offset
 
-        line_offset += len(line)
+            line_offset += len(line)
 
-    flush_section(len(text))
+        flush_section(end)
     return chunks
 
 
@@ -614,6 +635,7 @@ def chunk_documents(
     token_counter: TokenCounter,
     max_chunk_tokens: int = DEFAULT_MAX_CHUNK_TOKENS,
     overlap_tokens: int = 0,
+    manifest_path: Path | None = None,
     metadata_by_document: Mapping[str, Mapping[str, MetadataValue]] | None = None,
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
 ) -> list[Chunk]:
@@ -624,16 +646,27 @@ def chunk_documents(
     all_chunks: list[Chunk] = []
     docs_path = Path(docs_root).resolve()
 
+    sources = (
+        json.loads(manifest_path.read_text(encoding="utf-8"))["documents"]
+        if manifest_path is not None
+        else None
+    )
     for file_path in find_markdown_files(docs_path):
         document_id = file_path.relative_to(docs_path).as_posix()
-        document_metadata = (
-            metadata_by_document.get(document_id) if metadata_by_document else None
-        )
+        document_metadata = dict((metadata_by_document or {}).get(document_id, {}))
+        page_spans = ()
+        if sources is not None:
+            source = sources[document_id]
+            document_metadata.update(
+                source_document=source["source"], source_location=source["location"]
+            )
+            page_spans = source["page_spans"]
         all_chunks.extend(
             chunk_markdown_file(
                 file_path=file_path,
                 docs_root=docs_path,
                 document_metadata=document_metadata,
+                page_spans=page_spans,
                 metadata_fields=metadata_fields,
                 max_chunk_tokens=max_chunk_tokens,
                 token_counter=token_counter,

@@ -20,6 +20,7 @@ def _retrieval(sufficient: bool | None) -> RetrievalResult:
         start_offset=0,
         end_offset=19,
         text="Check and reset alarm",
+        token_count=6,
         metadata={},
     )
     return RetrievalResult(

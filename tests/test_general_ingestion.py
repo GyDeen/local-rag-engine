@@ -10,7 +10,6 @@ from rag_engine.engine.vector_store.backends import open_database
 from rag_engine.engine.vector_store.create_database import create_database
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.ingestion import ingest_documents
-from rag_engine.ingestion.convert import attach_provenance
 from rag_eval.benchmarks.run import _run_case
 from rag_eval.result_evaluation import reference_coverage
 
@@ -125,13 +124,24 @@ def test_provenance_survives_cross_page_expansion(tmp_path):
     )
     chunks = chunk_documents(
         docs,
+        manifest_path=manifest,
         max_chunk_tokens=40,
         overlap_tokens=4,
         token_counter=lambda value: len(value.split()),
     )
-    attach_provenance(chunks, manifest)
     from rag_engine.engine.retrieve.locality import expand_local
     from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
+
+    for index, item in enumerate(chunks):
+        assert item.chunk_id == f"manual.pdf.md#{index}"
+        assert item.section == "Maintenance"
+        assert item.text == text[item.start_offset : item.end_offset]
+        assert item.token_count <= 40
+        if item.start_offset < midpoint:
+            assert item.end_offset <= midpoint
+            assert item.metadata["source_pages"] == [3]
+        else:
+            assert item.metadata["source_pages"] == [4]
 
     result = expand_local(
         chunks[:1],
@@ -191,3 +201,90 @@ def test_section_coverage_matches_only_labelled_sections_from_the_correct_file()
         ],
     )
     assert coverage["gold_section_recall"] == 1
+
+
+def test_packed_pages_follow_visible_text_after_index_round_trip(tmp_path):
+    from rag_engine.engine.retrieve.evidence import to_stored
+    from rag_engine.engine.retrieve.locality import expand_local
+    from rag_engine.runtime.service import format_passages
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "manual.md").write_text("Alpha\n\nBravo")
+    source = {
+        "source": "manual.pdf",
+        "location": "manual.pdf",
+        "page_spans": [
+            {"start": 0, "end": 5, "page": 1},
+            {"start": 7, "end": 12, "page": 2},
+        ],
+    }
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"documents": {"manual.md": source}})
+    )
+    path = tmp_path / "index"
+    create_database(Embedder(), docs, database_path=path)
+    database = open_database(database_path=path)
+    first = database.get_chunk_by_id("manual.md#0")
+    second = database.get_chunk_by_id("manual.md#1")
+    assert first.text == "Alpha"
+    assert second.text == "Bravo"
+    assert (second.start_offset, second.end_offset) == (7, 12)
+
+    def pack(anchor, limit):
+        return expand_local(
+            [anchor],
+            database.get_chunk_by_id,
+            lambda items: sum(len(item.text) for item in items) <= limit,
+            SearchFilters(),
+            file_limit=None,
+        )
+
+    [excerpt] = pack(first, 3)
+    assert excerpt.text == "Alp"
+    passages = format_passages([excerpt])
+    assert passages[0]["pages"] == [1]
+    assert to_stored(excerpt)["metadata"]["source_pages"] == [1]
+    case = {"references": [{"source": "manual.pdf", "page": 2}]}
+    assert reference_coverage(case, passages)["gold_page_recall"] == 0
+    assert [item["pages"] for item in format_passages(pack(first, 10))] == [[1], [2]]
+    left = format_passages(pack(second, 8))
+    assert left[1]["text"] == "pha"
+    assert left[1]["pages"] == [1]
+
+
+def test_chunks_cannot_span_multiple_pages():
+    from rag_engine.engine.vector_store.database_metadata_model import Chunk
+    from rag_engine.exceptions import SourceDocumentError
+
+    with pytest.raises(SourceDocumentError, match="single page"):
+        Chunk(
+            "manual#0",
+            [],
+            "manual",
+            ["manual"],
+            "Guide",
+            0,
+            6,
+            {"source_pages": [1, 2]},
+            "abcdef",
+            2,
+        )
+
+
+@pytest.mark.parametrize("second_start", [2, 5])
+def test_invalid_page_spans_rejected_before_storage(tmp_path, second_start):
+    from rag_engine.engine.vector_store.data_chunking import chunk_markdown_file
+
+    path = tmp_path / "manual.md"
+    path.write_text("abcdef")
+    with pytest.raises(ValueError, match="page spans"):
+        chunk_markdown_file(
+            path,
+            tmp_path,
+            token_counter=len,
+            page_spans=[
+                {"page": 1, "start": 0, "end": 3},
+                {"page": 2, "start": second_start, "end": 6},
+            ],
+        )

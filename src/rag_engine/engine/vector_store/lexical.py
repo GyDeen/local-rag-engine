@@ -9,6 +9,8 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from rag_engine.exceptions import DatabaseError
+
 from .base import DatabaseAdapter
 
 _QUERY_TERM = re.compile(r"[^\W_]+(?:[-._][^\W_]+)*")
@@ -17,21 +19,28 @@ _CREATE_FTS = (
 )
 
 
+def create_lexical_index(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(_CREATE_FTS)
+        db.execute("CREATE TABLE ids (chunk_id TEXT PRIMARY KEY)")
+        db.execute("PRAGMA user_version = 1")
+
+
 @contextmanager
 def update_lexical_index(
     path: Path,
     changes: Sequence[tuple[str, str | None]],
     stored_passages: Callable[[], Iterable[tuple[str, str]]],
-    collection_size: Callable[[], int],
 ) -> Iterator[None]:
     """Serialize paired writes and leave a durable dirty marker on interruption."""
-    with FileLock(str(path) + ".lock"), closing(sqlite3.connect(path)) as db:
-        db.execute(_CREATE_FTS)
-        # Use indexed rowid lookups when replacing or deleting individual chunks.
-        db.execute("CREATE TABLE IF NOT EXISTS ids (chunk_id TEXT PRIMARY KEY)")
-        # 0 = new file, 1 = complete, 2 = a paired write is in progress.
+    if not path.is_file():
+        raise DatabaseError("Missing BM25 index. Rebuild the collection.")
+    uri = path.resolve().as_uri() + "?mode=rw"
+    with FileLock(str(path) + ".lock"), closing(sqlite3.connect(uri, uri=True)) as db:
         state = db.execute("PRAGMA user_version").fetchone()[0]
-        rebuild = state == 2 or (state == 0 and collection_size() > 0)
+        if state not in (1, 2):
+            raise DatabaseError("Invalid BM25 index. Rebuild the collection.")
+        rebuild = state == 2
         db.execute("PRAGMA user_version = 2")
         db.commit()
         yield  # Write to the authoritative Chroma collection.
@@ -89,11 +98,12 @@ class LexicalIndex(DatabaseAdapter[str, Set[str] | None, list[str] | None]):
         match = " OR ".join(f'"{term}"' for term in terms)
         with self._connection:
             self._connection.execute("BEGIN")
-            if (
-                self.path is not None
-                and self._connection.execute("PRAGMA user_version").fetchone()[0] != 1
-            ):
-                return None
+            if self.path is not None:
+                state = self._connection.execute("PRAGMA user_version").fetchone()[0]
+                if state == 2:
+                    return None
+                if state != 1:
+                    raise DatabaseError("Invalid BM25 index. Rebuild the collection.")
             with closing(
                 self._connection.execute(
                     "SELECT chunk_id FROM passages WHERE passages MATCH ? "
