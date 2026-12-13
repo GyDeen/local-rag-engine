@@ -5,8 +5,10 @@ import re
 from collections.abc import Mapping
 from typing import Any, get_args
 
+from rag_engine.engine.llm.context import answer_reserve, prompt_fits
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, call_ollama_llm
 from rag_engine.exceptions import ModelResponseError
+from rag_engine.runtime.service import format_passages
 
 from .models import AnswerStatus
 
@@ -22,6 +24,20 @@ SYSTEM_PROMPT = (
     "When evidence is insufficient, set status to insufficient_evidence and use "
     "answer to explain what is missing."
 )
+
+
+def _user_prompt(question, evidence, context):
+    payload = {"question": question, "evidence": evidence}
+    if context is not None:
+        payload["context"] = dict(context)
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def answer_evidence_fits(question, model, context_length=8192, context=None):
+    fits = prompt_fits(model, context_length, SYSTEM_PROMPT)
+    return lambda candidates: fits(
+        _user_prompt(question, format_passages(candidates), context)
+    )
 
 
 def answer_question(
@@ -40,16 +56,13 @@ def answer_question(
             "answer": "No evidence was available for this question.",
         }
     allowed = {passage["id"] for passage in evidence}
-    payload = {"question": question, "evidence": evidence}
-    if context is not None:
-        payload["context"] = dict(context)
     response = call_ollama_llm(
         SYSTEM_PROMPT,
-        json.dumps(payload, ensure_ascii=False),
+        _user_prompt(question, evidence, context),
         model=model,
         host=host,
         context_length=context_length,
-        max_new_tokens=1024,
+        max_new_tokens=answer_reserve(context_length),
         response_schema={
             "type": "object",
             "properties": {

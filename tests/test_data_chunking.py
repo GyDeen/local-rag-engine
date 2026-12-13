@@ -249,6 +249,53 @@ The code belongs to Parameters.
             self.assertLessEqual(count(block), max_tokens)
             self.assertEqual(sum(block in chunk.text for chunk in chunks), 1)
 
+    def test_split_rows_keep_labels_offsets_and_escaped_pipes(self):
+        header = r"Part \| code | Limit"
+        rows = [f"X{i} | {i} rpm" for i in range(8)]
+        text = "\r\n".join(["# Specs", header, ":--- | ---:", *rows, "", "End."])
+        docs, source = self.make_file(text)
+        chunks = chunk_markdown_file(
+            source, docs, max_chunk_tokens=58, token_counter=len
+        )
+        table_chunks = [c for c in chunks if any(row in c.text for row in rows)]
+        self.assertGreater(len(table_chunks), 1)
+        for chunk in table_chunks:
+            rendered = chunk.table_context + chunk.text
+            self.assertIn(r"Part \| code", rendered)
+            self.assertIn("Limit", rendered)
+            self.assertEqual(chunk.token_count, len(rendered))
+            self.assertLessEqual(chunk.token_count, 58)
+            self.assertEqual(chunk.text, text[chunk.start_offset : chunk.end_offset])
+        self.assertEqual(
+            [row for c in table_chunks for row in rows if row in c.text], rows
+        )
+        self.assertEqual(chunks[-1].table_context, "")
+
+    def test_oversized_cell_keeps_column_on_every_fragment(self):
+        text = "| ID | Description |\n| --- | --- |\n| X | " + "語" * 90 + " |"
+        docs, source = self.make_file(text)
+        chunks = chunk_markdown_file(
+            source, docs, max_chunk_tokens=38, token_counter=len, overlap_tokens=3
+        )
+        fragments = [c for c in chunks if "語" in c.text]
+        self.assertGreater(len(fragments), 1)
+        for chunk in fragments:
+            self.assertEqual(chunk.table_context, "Description: ")
+            self.assertEqual(chunk.text, text[chunk.start_offset : chunk.end_offset])
+            self.assertEqual(chunk.token_count, len(chunk.table_context + chunk.text))
+            self.assertLessEqual(chunk.token_count, 38)
+
+    def test_pipe_text_inside_code_and_headerless_rows_do_not_invent_labels(self):
+        table = "| key | value |\n| --- | --- |\n" + "| abc | def |\n" * 12
+        headerless = "| x | y |\n" * 12
+        for text in ("~~~~markdown\n" + table + "~~~~", headerless):
+            docs, source = self.make_file(text)
+            chunks = chunk_markdown_file(
+                source, docs, max_chunk_tokens=40, token_counter=len
+            )
+            self.assertGreater(len(chunks), 1)
+            self.assertTrue(all(not c.table_context for c in chunks))
+
     def test_nonmonotonic_counts_at_preferred_boundary(self):
         text = "Done. abcdefghijk"
         docs_root, source = self.make_file(text)

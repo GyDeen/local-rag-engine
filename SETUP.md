@@ -260,3 +260,8 @@ defaults from `settings.py`. Set `RAG_DATABASE_PATH`, `RAG_COLLECTION`, and
 and `RAG_CROSS_ENCODER_MODEL` to select the cross-encoder. Share the same model
 environment variables when building the index and starting the service. With
 Compose, paths refer to files inside the container.
+
+Set `RAG_RERANK_METADATA` to `section`, `manual`, or `both` to prepend stored
+headings or the document title when scoring cross-encoder candidates. The
+default is `none`. This setting works with an existing index. The reranker
+omits a prefix if the full query–passage pair would exceed the model window.
