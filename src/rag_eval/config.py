@@ -22,7 +22,6 @@ from rag_engine.settings import (
     DEFAULT_DENSE_WEIGHT,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_EVIDENCE_CHAR_BUDGET,
-    DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
     DEFAULT_FILE_LIMIT,
     PROJECT_ROOT,
     RERANKERS,
@@ -57,7 +56,6 @@ class GenerationSettings:
     llm_chunk_limit: int | None = None
     file_limit: int = DEFAULT_FILE_LIMIT
     evidence_char_budget: int = DEFAULT_EVIDENCE_CHAR_BUDGET
-    evidence_min_chunk_chars: int = DEFAULT_EVIDENCE_MIN_CHUNK_CHARS
     max_rounds: int = MAX_SEARCH_ROUNDS
     llm_pool_char_budget: int = DEFAULT_POOL_CHAR_BUDGET
     llm_pool_chunk_chars: int = DEFAULT_POOL_CHUNK_CHARS
@@ -154,8 +152,6 @@ def validate(config: EvaluationConfig) -> None:
     validate_evidence_rank_limit(generation.evidence_rank_limit)
     if generation.evidence_char_budget < 1:
         raise ValueError("generation.evidence_char_budget must be at least 1")
-    if generation.evidence_min_chunk_chars < 0:
-        raise ValueError("generation.evidence_min_chunk_chars cannot be negative")
     if type(evaluation.k) is not int or evaluation.k < 1:
         raise ValueError("evaluation.k must be a positive integer")
     if not evaluation.judges:

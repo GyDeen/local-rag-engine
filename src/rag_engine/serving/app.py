@@ -135,7 +135,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         },
     )
     async def retrieve(request: QuestionRequest) -> RetrieveResponse:
-        """Return stitched documentation for the caller's answer generator."""
+        """Return expanded evidence for the caller's answer generator."""
         result = await running_backend().ask(
             request.question,
             generate=False,

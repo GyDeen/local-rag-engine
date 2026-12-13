@@ -4,8 +4,8 @@ from rag_engine.engine.llm.generation import (
     build_ollama_final_answer,
     generate_answer,
 )
-from rag_engine.engine.rerank.candidate import RerankCandidate
 from rag_engine.engine.rerank.llm_reranker.strategy import EvidenceAssessment
+from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
 
@@ -23,7 +23,7 @@ def _retrieval(sufficient: bool | None) -> RetrievalResult:
         metadata={},
     )
     return RetrievalResult(
-        evidence=[RerankCandidate(chunk=chunk, text="Check and reset alarm")],
+        evidence=[Evidence(chunk, chunk.text)],
         strategy="llm" if sufficient is not None else "cross_encoder",
         stop_reason="sufficient" if sufficient else "strategy_selected",
         assessment=(

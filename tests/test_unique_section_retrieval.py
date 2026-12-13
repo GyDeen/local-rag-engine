@@ -1,4 +1,4 @@
-"""Verify limits for retrieving and selecting stitched evidence."""
+"""Verify limits for retrieving and selecting ranked evidence."""
 
 from unittest.mock import Mock
 
@@ -47,13 +47,9 @@ def test_file_limit_keeps_multiple_passages_from_the_selected_file():
         reranker="none",
         chunk_limit=4,
         file_limit=1,
-        evidence_min_chunk_chars=0,
     )
 
-    assert [candidate.all_chunk_ids() for candidate in result.evidence] == [
-        ("manual-a#0", "manual-a#1"),
-        ("manual-a#2",),
-    ]
+    assert result.as_dict()["selected_chunk_ids"] == ["manual-a#0", "manual-a#1"]
     assert database.search.call_args.kwargs["limit"] == 4
 
 
@@ -77,25 +73,63 @@ def test_rejects_invalid_retrieval_limits(chunk_limit, file_limit, error):
         )
 
 
-def test_cli_configures_chunk_and_file_limits():
-    default_arguments = cli._parse_arguments(["How do I reset the worker?"])
-    assert default_arguments.chunk_limit == 50
-    assert default_arguments.file_limit == 3
-
-    arguments = cli._parse_arguments(
-        ["How do I reset the worker?", "--chunk-limit", "8", "--file-limit", "2"]
+def test_cli_configures_chunk_and_expansion_limits():
+    args = cli._parse_arguments(
+        [
+            "Worker?",
+            "--chunk-limit",
+            "8",
+            "--evidence-rank-limit",
+            "4",
+            "--expansion-radius",
+            "0",
+        ]
     )
-
-    assert arguments.chunk_limit == 8
-    assert arguments.file_limit == 2
-
-
-def test_section_limit_remains_a_compatibility_alias():
-    arguments = cli._parse_arguments(
-        ["How do I reset the worker?", "--section-limit", "2"]
+    assert (args.chunk_limit, args.evidence_rank_limit, args.expansion_radius) == (
+        8,
+        4,
+        0,
     )
+    assert args.llm_file_limit is None
 
-    assert arguments.file_limit == 2
+
+@pytest.mark.parametrize(
+    "flag", ["--section-limit", "--file-limit", "--limit", "--llm-file-limit"]
+)
+def test_retrieval_rejects_obsolete_or_inapplicable_limits(flag):
+    with pytest.raises(SystemExit):
+        cli._parse_arguments(["Worker?", flag, "2"])
+
+
+def test_llm_reranking_accepts_its_own_source_limit():
+    args = cli._parse_arguments(
+        ["Worker?", "--reranker", "llm", "--llm-file-limit", "2"]
+    )
+    assert args.llm_file_limit == 2
+
+
+def test_backend_option_requires_a_choice_of_backends(monkeypatch):
+    monkeypatch.setattr(cli, "available_database_backends", lambda: ("chroma",))
+    with pytest.raises(SystemExit):
+        cli._parse_arguments(["Worker?", "--database-backend", "other"])
+    monkeypatch.setattr(cli, "available_database_backends", lambda: ("chroma", "other"))
+    args = cli._parse_arguments(["Worker?", "--database-backend", "other"])
+    assert args.database_backend == "other"
+
+
+@pytest.mark.parametrize("count", [1, 4])
+def test_ranked_anchors_have_no_implicit_source_cap(count):
+    db = Mock(spec=["search"])
+    db.search.return_value = [_chunk(str(i), f"{i}.md", "Reset") for i in range(count)]
+    result = retrieve_evidence(
+        query_text="Worker fault",
+        embedder=_embedder(),
+        database=db,
+        reranker="none",
+        chunk_limit=count,
+        evidence_rank_limit=count,
+    )
+    assert [item.chunk for item in result.evidence] == db.search.return_value
 
 
 def test_cli_dense_weight_overrides_environment(monkeypatch):

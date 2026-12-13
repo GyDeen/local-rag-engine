@@ -95,10 +95,9 @@ def test_build_once_then_retrieve_without_sources_or_document_embedding(
             database=database,
             reranker="none",
             file_limit=1,
-            evidence_min_chunk_chars=0,
         )
         (evidence,) = result.evidence
-        assert evidence.all_chunk_ids() == ("manual.md#0",)
+        assert evidence.chunk.chunk_id == "manual.md#0"
         assert evidence.chunk.source_path == ["manual.md"]
         assert evidence.text == embedder.calls[0][0]
         assert evidence.chunk.token_count == len(evidence.text.split()) + 2
@@ -239,7 +238,6 @@ def test_cross_encoder_blends_stage_one_scores_only_after_hybrid_search(
         hybrid_search=hybrid_search,
         chunk_limit=3,
         file_limit=1,
-        evidence_min_chunk_chars=0,
     )
 
     reranker.rerank.assert_called_once()
@@ -628,8 +626,7 @@ def test_retrieval_import_does_not_load_creation_or_chroma():
 
 def test_table_headers_survive_embedding_storage_and_evidence(tmp_path):
     from rag_engine.engine.llm.evidence import normalise_chunks
-    from rag_engine.engine.rerank.candidate import build_rerank_candidates, to_stored
-    from rag_engine.engine.rerank.selection import stitch_evidence
+    from rag_engine.engine.retrieve.evidence import Evidence, to_stored
 
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -645,10 +642,38 @@ def test_table_headers_survive_embedding_storage_and_evidence(tmp_path):
     source.unlink()
     database = open_database(database_path=index)
     stored = [database.get_chunk_by_id(f"spec.md#{i}") for i in range(count)]
-    candidates = build_rerank_candidates(stored, docs_root=docs)
-    assert [c.text for c in candidates] == embedder.calls[0]
-    assert all(c.chunk.token_count == 17 for c in candidates)
-    [last] = normalise_chunks([to_stored(candidates[-1])])
+    assert all(c.token_count == 17 for c in stored)
+    last_passage = Evidence(stored[-1], stored[-1].text)
+    [last] = normalise_chunks([to_stored(last_passage)])
     assert last["text"] == schema + rows[-1]
-    [stitched] = stitch_evidence(candidates, candidates, file_limit=1, char_budget=1000)
-    assert stitched.text == schema + "\n".join(rows)
+    assert [c.text for c in stored] == embedder.calls[0]
+    assert "table_context" not in to_stored(last_passage)
+
+
+def test_legacy_header_is_folded_into_text_once():
+    from rag_engine.engine.vector_store.Chroma_API import ChromaDatabaseAdapter
+    from rag_engine.engine.vector_store.chroma_records import (
+        decode_record,
+        encode_record,
+    )
+
+    stored = json.dumps(
+        {
+            "document_id": "manual",
+            "source_path": ["manual"],
+            "section": "Items",
+            "start_offset": 42,
+            "end_offset": 45,
+            "text": "red",
+            "table_context": "Colour: ",
+        }
+    )
+    chunk = ChromaDatabaseAdapter._to_chunk("manual#3", [], {}, stored)
+    assert chunk.text == "Colour: red"
+    assert (chunk.start_offset, chunk.end_offset) == (42, 45)
+    assert "table_context" not in decode_record(stored, "manual#3")
+    record = encode_record(chunk)
+    assert "table_context" not in json.loads(record)
+    assert (
+        ChromaDatabaseAdapter._to_chunk("manual#3", [], {}, record).text == chunk.text
+    )

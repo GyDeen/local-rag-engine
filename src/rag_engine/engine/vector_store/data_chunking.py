@@ -561,6 +561,7 @@ def chunk_markdown_file(
             overlap_tokens,
         )
         for piece in pieces:
+            passage = piece.table_context + piece.text
             chunks.append(
                 Chunk(
                     chunk_id=f"{document_id}#{len(chunks)}",
@@ -570,10 +571,9 @@ def chunk_markdown_file(
                     section=section,
                     start_offset=piece.start,
                     end_offset=piece.end,
-                    text=piece.text,
-                    table_context=piece.table_context,
+                    text=passage,
                     metadata=dict(metadata),
-                    token_count=token_counter(piece.table_context + piece.text),
+                    token_count=token_counter(passage),
                 )
             )
 

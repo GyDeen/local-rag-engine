@@ -6,7 +6,6 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from rag_engine.engine.rerank.selection import stitch_evidence
 from rag_engine.engine.vector_store.backends import open_database
 from rag_engine.engine.vector_store.create_database import create_database
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
@@ -95,8 +94,7 @@ def test_ingest_can_publish_into_a_prepared_corpus(tmp_path):
         ingest_documents(raw, tmp_path)
 
 
-def test_provenance_survives_cross_page_section_stitching(tmp_path):
-    from rag_engine.engine.rerank.candidate import build_rerank_candidates
+def test_provenance_survives_cross_page_expansion(tmp_path):
     from rag_engine.engine.vector_store.data_chunking import chunk_documents
 
     docs = tmp_path / "docs"
@@ -132,10 +130,20 @@ def test_provenance_survives_cross_page_section_stitching(tmp_path):
         token_counter=lambda value: len(value.split()),
     )
     attach_provenance(chunks, manifest)
-    pool = build_rerank_candidates(chunks)
-    stitched = stitch_evidence(pool, pool, file_limit=1, char_budget=2000)
-    assert len(stitched) == 1
-    assert stitched[0].chunk.metadata["source_pages"] == [3, 4]
+    from rag_engine.engine.retrieve.locality import expand_local
+    from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
+
+    result = expand_local(
+        chunks[:1],
+        {c.chunk_id: c for c in chunks}.get,
+        lambda _: True,
+        SearchFilters(),
+        file_limit=1,
+    )
+    assert [c.chunk.metadata["source_pages"] for c in result] == [
+        c.metadata["source_pages"] for c in chunks
+    ]
+    assert {page for c in result for page in c.chunk.metadata["source_pages"]} == {3, 4}
 
 
 def test_benchmark_passes_only_the_question_to_retrieval():

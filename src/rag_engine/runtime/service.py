@@ -1,7 +1,6 @@
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from rag_engine.engine.rerank.candidate import RerankCandidate
 from rag_engine.engine.rerank.llm_reranker.pipeline import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_POOL_CHAR_BUDGET,
@@ -9,34 +8,34 @@ from rag_engine.engine.rerank.llm_reranker.pipeline import (
     DEFAULT_SUPPLEMENT_LIMIT,
     MAX_SEARCH_ROUNDS,
 )
+from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.locality import EvidenceFits
 from rag_engine.engine.retrieve.pipeline import RetrievalResult, retrieve_evidence
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.settings import (
-    DEFAULT_EVIDENCE_CHAR_BUDGET,
-    DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
     validate_evidence_rank_limit,
+    validate_expansion_radius,
 )
 
 from .resources import RagRuntime
 
 
-def format_passages(candidates: list[RerankCandidate]) -> list[dict[str, Any]]:
+def format_passages(passages: list[Evidence]) -> list[dict[str, Any]]:
     """Prepare ranked passages with stable citation IDs for the current question."""
     evidence = []
-    for index, candidate in enumerate(candidates, 1):
-        metadata = candidate.chunk.metadata
+    for index, passage in enumerate(passages, 1):
+        metadata = passage.chunk.metadata
         evidence.append(
             {
                 "id": f"E{index}",
-                "source": metadata.get("source_document", candidate.chunk.document_id),
+                "source": metadata.get("source_document", passage.chunk.document_id),
                 "location": metadata.get(
-                    "source_location", "/".join(candidate.chunk.source_path)
+                    "source_location", "/".join(passage.chunk.source_path)
                 ),
                 "pages": metadata.get("source_pages", []),
-                "section": candidate.chunk.section,
-                "text": candidate.text,
-                "chunk_ids": list(candidate.all_chunk_ids()),
+                "section": passage.chunk.section,
+                "text": passage.text,
+                "chunk_ids": [passage.chunk.chunk_id],
             }
         )
     return evidence
@@ -60,8 +59,8 @@ class RetrievalOptions:
     llm_chunk_limit: int | None = None
     max_rounds: int = MAX_SEARCH_ROUNDS
 
-    evidence_char_budget: int = DEFAULT_EVIDENCE_CHAR_BUDGET
-    evidence_min_chunk_chars: int = DEFAULT_EVIDENCE_MIN_CHUNK_CHARS
+    evidence_char_budget: int | None = None
+    expansion_radius: int | None = None
     llm_pool_char_budget: int = DEFAULT_POOL_CHAR_BUDGET
     llm_pool_chunk_chars: int = DEFAULT_POOL_CHUNK_CHARS
     llm_supplement_limit: int = DEFAULT_SUPPLEMENT_LIMIT
@@ -71,8 +70,10 @@ class RetrievalOptions:
 
     def __post_init__(self) -> None:
         validate_evidence_rank_limit(self.evidence_rank_limit)
+        validate_expansion_radius(self.expansion_radius)
+        if self.evidence_char_budget is not None and self.evidence_char_budget < 1:
+            raise ValueError("evidence_char_budget must be at least 1")
         for name in (
-            "evidence_char_budget",
             "llm_pool_char_budget",
             "llm_pool_chunk_chars",
             "llm_supplement_limit",
@@ -86,10 +87,8 @@ class RetrievalOptions:
             raise ValueError("llm_chunk_limit must be at least 1")
         if self.llm_max_candidates < self.llm_supplement_limit:
             raise ValueError("llm_max_candidates must be at least llm_supplement_limit")
-        if self.max_rounds < 0 or self.evidence_min_chunk_chars < 0:
-            raise ValueError(
-                "max_rounds and evidence_min_chunk_chars cannot be negative"
-            )
+        if self.max_rounds < 0:
+            raise ValueError("max_rounds cannot be negative")
 
 
 @dataclass(frozen=True, slots=True)

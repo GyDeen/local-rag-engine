@@ -43,7 +43,7 @@ class ResolveRequest(QuestionRequest):
 
 
 class RetrievedEvidence(BaseModel):
-    """One supplied passage, including all stitched source chunk IDs."""
+    """One supplied passage with its indexed chunk ID."""
 
     id: str
     doc: str = Field(validation_alias=AliasChoices("doc", "source"))

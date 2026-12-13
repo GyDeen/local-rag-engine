@@ -173,8 +173,8 @@ The code belongs to Parameters.
         previous_end = -1
         for chunk in chunks:
             self.assertLessEqual(count(chunk.text), 42)
-            self.assertEqual(
-                chunk.text, source_text[chunk.start_offset : chunk.end_offset]
+            self.assertTrue(
+                chunk.text.endswith(source_text[chunk.start_offset : chunk.end_offset])
             )
             self.assertGreater(chunk.end_offset, chunk.start_offset)
             self.assertGreater(chunk.end_offset, previous_end)
@@ -260,16 +260,18 @@ The code belongs to Parameters.
         table_chunks = [c for c in chunks if any(row in c.text for row in rows)]
         self.assertGreater(len(table_chunks), 1)
         for chunk in table_chunks:
-            rendered = chunk.table_context + chunk.text
+            rendered = chunk.text
             self.assertIn(r"Part \| code", rendered)
             self.assertIn("Limit", rendered)
             self.assertEqual(chunk.token_count, len(rendered))
             self.assertLessEqual(chunk.token_count, 58)
-            self.assertEqual(chunk.text, text[chunk.start_offset : chunk.end_offset])
+            self.assertTrue(
+                chunk.text.endswith(text[chunk.start_offset : chunk.end_offset])
+            )
         self.assertEqual(
             [row for c in table_chunks for row in rows if row in c.text], rows
         )
-        self.assertEqual(chunks[-1].table_context, "")
+        self.assertEqual(chunks[-1].text, "End.")
 
     def test_oversized_cell_keeps_column_on_every_fragment(self):
         text = "| ID | Description |\n| --- | --- |\n| X | " + "語" * 90 + " |"
@@ -280,9 +282,11 @@ The code belongs to Parameters.
         fragments = [c for c in chunks if "語" in c.text]
         self.assertGreater(len(fragments), 1)
         for chunk in fragments:
-            self.assertEqual(chunk.table_context, "Description: ")
-            self.assertEqual(chunk.text, text[chunk.start_offset : chunk.end_offset])
-            self.assertEqual(chunk.token_count, len(chunk.table_context + chunk.text))
+            self.assertTrue(chunk.text.startswith("Description: "))
+            self.assertTrue(
+                chunk.text.endswith(text[chunk.start_offset : chunk.end_offset])
+            )
+            self.assertEqual(chunk.token_count, len(chunk.text))
             self.assertLessEqual(chunk.token_count, 38)
 
     def test_pipe_text_inside_code_and_headerless_rows_do_not_invent_labels(self):
@@ -294,7 +298,9 @@ The code belongs to Parameters.
                 source, docs, max_chunk_tokens=40, token_counter=len
             )
             self.assertGreater(len(chunks), 1)
-            self.assertTrue(all(not c.table_context for c in chunks))
+            self.assertTrue(
+                all(c.text == text[c.start_offset : c.end_offset] for c in chunks)
+            )
 
     def test_nonmonotonic_counts_at_preferred_boundary(self):
         text = "Done. abcdefghijk"

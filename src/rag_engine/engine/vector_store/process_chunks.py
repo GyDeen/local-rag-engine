@@ -56,11 +56,7 @@ def _embed_and_store_batch(
     token_counter: TokenCounter,
     max_chunk_tokens: int,
 ) -> None:
-    texts = [chunk.text for chunk in chunks]
-
-    passages = [
-        chunk.table_context + text for chunk, text in zip(chunks, texts, strict=True)
-    ]
+    passages = [chunk.text for chunk in chunks]
     for chunk, text in zip(chunks, passages, strict=True):
         token_count = token_counter(text)
         if token_count > max_chunk_tokens:

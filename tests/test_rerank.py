@@ -7,14 +7,14 @@ from unittest.mock import Mock
 import pytest
 
 from rag_engine.engine.rerank.base import RerankStrategy
-from rag_engine.engine.rerank.candidate import build_rerank_candidates, to_stored
+from rag_engine.engine.rerank.candidate import build_rerank_candidates
 from rag_engine.engine.rerank.llm_reranker.pipeline import (
     ExplorationResult,
     explore_evidence,
 )
 from rag_engine.engine.rerank.llm_reranker.search import search_unseen
 from rag_engine.engine.rerank.llm_reranker.strategy import LLMReranker
-from rag_engine.engine.rerank.selection import NOT_CONTINUOUS_MARKER, stitch_evidence
+from rag_engine.engine.retrieve.evidence import Evidence, to_stored
 from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
 from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
 from rag_engine.exceptions import SourceDocumentError
@@ -196,7 +196,7 @@ def test_generation_uses_the_retrieval_verdict_for_coverage():
     from rag_engine.engine.retrieve.pipeline import RetrievalResult
 
     text = "Explanation. Reset procedure."
-    materialised = build_rerank_candidates([chunk("a", text=text)])
+    materialised = [Evidence(chunk("a", text=text), text)]
     generator = Mock(return_value={"doc_coverage": "full", "notes": "Generated"})
 
     result = generate_answer(
@@ -243,10 +243,8 @@ def test_context_budget_and_truncation_are_visible():
     candidates = json.loads(caller.call_args.args[1])["candidates"]
     assert len(candidates) == 1
     assert candidates[0]["truncated"]
-    assert result.ranked[0].text == "x" * 10
-    assert result.ranked[0].truncated
-    assert result.evidence_pool[0].text == "x" * 30
-    assert [c.chunk.chunk_id for c in result.evidence_pool] == ["a", "b"]
+    assert candidates[0]["text"] == "x" * 10
+    assert result.ranked[0].chunk.text == "x" * 30
 
 
 def test_empty_search_can_be_reformulated_in_next_round():
@@ -325,9 +323,9 @@ def test_rerank_candidates_use_stored_text():
     candidates = build_rerank_candidates([stored, chunk("b")])
 
     assert [candidate.chunk.chunk_id for candidate in candidates] == ["a", "b"]
-    assert candidates[0].text == text
+    assert candidates[0].chunk is stored
     assert candidates[0].score is None
-    assert candidates[0].truncated is False
+    assert set(candidates[0].__slots__) == {"chunk", "score"}
 
 
 def test_offset_only_record_reports_missing_indexed_text():
@@ -454,7 +452,9 @@ def test_cross_encoder_blends_one_model_with_stage_one_scores(monkeypatch):
     assert [candidate.chunk.chunk_id for candidate in ranked] == ["a", "b"]
     assert [candidate.score for candidate in ranked] == pytest.approx([0.575, 0.5685])
     model.predict.assert_called_once()
-    assert "score" not in to_stored(candidates[0])
+    assert "score" not in to_stored(
+        Evidence(candidates[0].chunk, candidates[0].chunk.text)
+    )
 
     reranker = cross_encoder.CrossEncoderReranker(dense_weight=0)
     ranked = reranker.rerank("reset the queue", candidates)
@@ -496,27 +496,6 @@ def test_cross_encoder_reranker_skips_the_model_without_candidates(monkeypatch):
 
     assert reranker.rerank("reset the queue", []) == []
     model.predict.assert_not_called()
-
-
-def test_selection_keeps_one_chunk_per_file_in_rank_order():
-    from rag_engine.engine.rerank.selection import select_top_files
-
-    candidates = build_rerank_candidates(
-        [chunk("a"), chunk("b", "second.md"), chunk("c"), chunk("d", "third.md")]
-    )
-    # Ranked: "c" (manual.md), then "a" from the same file, then "d", then "b".
-    ranked = [candidates[2], candidates[0], candidates[3], candidates[1]]
-
-    selected = select_top_files(ranked, file_limit=2)
-
-    assert [candidate.chunk.chunk_id for candidate in selected] == ["c", "d"]
-
-
-def test_selection_requires_a_positive_file_limit():
-    from rag_engine.engine.rerank.selection import select_top_files
-
-    with pytest.raises(ValueError):
-        select_top_files([], file_limit=0)
 
 
 def test_retrieval_reranks_before_generation(monkeypatch):
@@ -671,7 +650,7 @@ def test_reranker_none_never_constructs_a_model(monkeypatch):
     assert [candidate.chunk.chunk_id for candidate in retrieval.evidence] == ["a", "b"]
 
 
-def test_reranker_none_keeps_vector_order_over_the_stitched_pool():
+def test_reranker_none_keeps_vector_order():
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 
     database = Mock()
@@ -686,7 +665,7 @@ def test_reranker_none_keeps_vector_order_over_the_stitched_pool():
         reranker="none",
     )
 
-    # Evidence follows vector order and sections are stitched from the pool.
+    # Evidence follows vector order.
     assert [candidate.chunk.chunk_id for candidate in bypass.evidence] == ["a", "b"]
 
 
@@ -705,338 +684,6 @@ def test_invalid_standalone_reranker_is_rejected_before_retrieval(reranker, erro
             reranker=reranker,
         )
     database.search.assert_not_called()
-
-
-def test_a_section_is_completed_from_the_pool():
-    """The ranking picks one chunk; the pool supplies the rest of its section."""
-
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("first", DOCUMENT, 0, 200),
-            slice_chunk("second", DOCUMENT, 200, 400),
-        ]
-    )
-    stitched = stitch_evidence(
-        [pool[0]], pool, file_limit=1, char_budget=10_000, min_chunk_chars=0
-    )
-
-    assert len(stitched) == 1
-    assert stitched[0].text == DOCUMENT[0:400]
-    assert stitched[0].chunk.chunk_id == "first"
-
-
-def test_overlapping_chunks_are_stitched_without_repeating_the_join():
-    """Chunks are indexed with an overlap; stitched text must not stutter."""
-
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("first", DOCUMENT, 0, 200),
-            slice_chunk("second", DOCUMENT, 180, 400),
-        ]
-    )
-    stitched = stitch_evidence(
-        pool, pool, file_limit=1, char_budget=10_000, min_chunk_chars=0
-    )
-
-    assert len(stitched) == 1
-    assert stitched[0].text == DOCUMENT[0:400]
-
-
-def test_a_chunk_contained_in_another_contributes_nothing():
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("outer", DOCUMENT, 0, 300),
-            slice_chunk("inner", DOCUMENT, 50, 100),
-        ]
-    )
-    stitched = stitch_evidence(
-        pool, pool, file_limit=1, char_budget=10_000, min_chunk_chars=0
-    )
-
-    assert [candidate.chunk.chunk_id for candidate in stitched] == ["outer"]
-    assert stitched[0].all_chunk_ids() == ("outer",)
-    assert stitched[0].text == DOCUMENT[0:300]
-
-
-def test_stitched_evidence_names_every_chunk_it_was_built_from():
-    """A stitched passage must account for all the text it was handed."""
-
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("first", DOCUMENT, 0, 200),
-            slice_chunk("second", DOCUMENT, 200, 400),
-        ]
-    )
-    stitched = stitch_evidence(
-        [pool[0]], pool, file_limit=1, char_budget=10_000, min_chunk_chars=0
-    )
-
-    assert stitched[0].all_chunk_ids() == ("first", "second")
-    stored = to_stored(stitched[0])
-    # The anchor keeps its own indexed identity, while chunk_ids lists where the
-    # whole passage came from.
-    assert stored["chunk_id"] == "first"
-    assert stored["chunk_ids"] == ["first", "second"]
-    assert stored["text"] == DOCUMENT[0:400]
-
-
-def test_single_chunk_evidence_names_only_itself():
-    pool = build_rerank_candidates([slice_chunk("only", DOCUMENT, 0, 200)])
-    stitched = stitch_evidence(
-        pool, pool, file_limit=1, char_budget=10_000, min_chunk_chars=0
-    )
-
-    assert stitched[0].all_chunk_ids() == ("only",)
-    assert to_stored(stitched[0])["chunk_ids"] == ["only"]
-
-
-def test_a_truncated_chunk_makes_the_stitched_evidence_truncated():
-    parts = [
-        slice_chunk("first", DOCUMENT, 0, 200),
-        slice_chunk("second", DOCUMENT, 200, 400),
-    ]
-    pool = build_rerank_candidates(parts)
-    pool[1].truncated = True
-    stitched = stitch_evidence(
-        [pool[0]], pool, file_limit=1, char_budget=10_000, min_chunk_chars=0
-    )
-
-    assert to_stored(stitched[0])["truncated"] is True
-
-
-def test_reported_chunk_ids_cover_the_whole_stitched_evidence():
-    from rag_engine.engine.retrieve.pipeline import RetrievalResult
-
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("first", DOCUMENT, 0, 200),
-            slice_chunk("second", DOCUMENT, 200, 400),
-        ]
-    )
-    stitched = stitch_evidence(
-        [pool[0]], pool, file_limit=1, char_budget=10_000, min_chunk_chars=0
-    )
-    result = RetrievalResult(
-        evidence=stitched, strategy="none", stop_reason="strategy_selected"
-    )
-
-    assert result.as_dict()["selected_chunk_ids"] == ["first", "second"]
-
-
-def test_normalised_evidence_keeps_the_stitched_provenance():
-    from rag_engine.engine.llm.evidence import normalise_chunks
-
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("first", DOCUMENT, 0, 200),
-            slice_chunk("second", DOCUMENT, 200, 400),
-        ]
-    )
-    stitched = stitch_evidence(
-        [pool[0]], pool, file_limit=1, char_budget=10_000, min_chunk_chars=0
-    )
-
-    evidence = normalise_chunks([to_stored(stitched[0])])
-
-    assert evidence[0]["chunk_ids"] == ["first", "second"]
-    assert evidence[0]["text"] == DOCUMENT[0:400]
-
-
-def test_a_retrieval_gap_is_marked_in_the_stitched_text():
-    """A passage built around chunks retrieval missed says so in its own text.
-
-    The chunks are numbered consecutively on purpose: only the width of the seam
-    between them, read from the offsets, decides the marker.
-    """
-
-    from rag_engine.engine.llm.evidence import format_chunks_for_llm, normalise_chunks
-
-    document = DOCUMENT
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("manual.md#1", document, 0, 200),
-            slice_chunk("manual.md#2", document, 260, 400),
-        ],
-    )
-    stitched = stitch_evidence(
-        pool,
-        pool,
-        file_limit=1,
-        char_budget=10_000,
-        min_chunk_chars=0,
-    )
-
-    assert stitched[0].text == (
-        document[0:200] + NOT_CONTINUOUS_MARKER + document[260:400]
-    )
-    # The marker survives into what answer generation and the judge read.
-    rendered = format_chunks_for_llm(normalise_chunks([to_stored(stitched[0])]))
-    assert NOT_CONTINUOUS_MARKER.strip() in rendered
-
-
-def test_neighbouring_chunks_are_not_marked():
-    """A paragraph break between consecutive chunks is not a retrieval gap."""
-
-    document = "A" * 200 + "\r\n\r\n" + "B" * 200
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("manual.md#5", document, 0, 200),
-            slice_chunk("manual.md#6", document, 204, 404),
-        ],
-    )
-    stitched = stitch_evidence(
-        pool,
-        pool,
-        file_limit=1,
-        char_budget=10_000,
-        min_chunk_chars=0,
-    )
-
-    assert NOT_CONTINUOUS_MARKER not in stitched[0].text
-
-
-def test_a_single_chunk_is_never_marked():
-    pool = build_rerank_candidates([slice_chunk("manual.md#3", DOCUMENT, 0, 200)])
-    stitched = stitch_evidence(
-        pool,
-        pool,
-        file_limit=1,
-        char_budget=10_000,
-        min_chunk_chars=0,
-    )
-
-    assert stitched[0].text == DOCUMENT[0:200]
-
-
-@pytest.mark.parametrize("seam, marked", [(4, False), (200, True)])
-def test_the_seam_width_decides_the_marker(seam, marked):
-    """A trimmed paragraph break is not missing documentation; a chunk-sized
-    seam is, because no indexed chunk is anywhere near that narrow."""
-
-    document = "A" * 200 + "x" * seam + "B" * 200
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("first", document, 0, 200),
-            slice_chunk("second", document, 200 + seam, len(document)),
-        ],
-    )
-    stitched = stitch_evidence(
-        pool,
-        pool,
-        file_limit=1,
-        char_budget=10_000,
-        min_chunk_chars=0,
-    )
-
-    assert (NOT_CONTINUOUS_MARKER in stitched[0].text) is marked
-
-
-def test_a_retrieved_chunk_covered_by_another_earns_no_marker():
-    """A chunk that was retrieved but adds no text is not missing content.
-
-    ``manual.md#2`` sits inside ``manual.md#1``, so stitching drops it. Its
-    content is already in the passage, and the passage is continuous: nothing was
-    skipped, so nothing is announced.
-    """
-
-    document = DOCUMENT
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("manual.md#1", document, 0, 300),
-            slice_chunk("manual.md#2", document, 50, 100),
-            slice_chunk("manual.md#3", document, 300, 400),
-        ],
-    )
-    stitched = stitch_evidence(
-        pool,
-        pool,
-        file_limit=1,
-        char_budget=10_000,
-        min_chunk_chars=0,
-    )
-
-    assert stitched[0].text == document[0:300] + document[300:400]
-    assert stitched[0].all_chunk_ids() == ("manual.md#1", "manual.md#3")
-    assert NOT_CONTINUOUS_MARKER not in stitched[0].text
-
-
-def test_a_chunk_missing_between_two_retrieved_ones_is_marked():
-    """Chunks 3 and 5 retrieved, 4 not: the passage announces the hole.
-
-    The missing chunk is never fetched. Stitching joins what it was given and
-    marks the seam, so the text says it is not continuous instead of pretending
-    chunk 4's documentation was never written.
-    """
-
-    document = DOCUMENT
-    missing = slice_chunk("manual.md#4", document, 200, 260)
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("manual.md#3", document, 0, 200),
-            slice_chunk("manual.md#5", document, 260, 400),
-        ],
-    )
-    stitched = stitch_evidence(
-        pool,
-        pool,
-        file_limit=1,
-        char_budget=10_000,
-        min_chunk_chars=0,
-    )
-
-    assert stitched[0].text == (
-        document[0:200] + NOT_CONTINUOUS_MARKER + document[260:400]
-    )
-    assert stitched[0].text.count(NOT_CONTINUOUS_MARKER) == 1
-    # Chunk 4 is neither fetched nor claimed.
-    assert document[missing.start_offset : missing.end_offset] not in (stitched[0].text)
-    assert missing.chunk_id not in stitched[0].all_chunk_ids()
-
-
-def test_the_character_budget_skips_a_section_that_would_overflow():
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("a", DOCUMENT, 0, 300, path="a.md"),
-            slice_chunk("b", DOCUMENT, 0, 300, path="b.md"),
-            slice_chunk("c", DOCUMENT, 0, 300, path="c.md"),
-            slice_chunk("d", DOCUMENT, 0, 50, path="d.md"),
-        ]
-    )
-    stitched = stitch_evidence(
-        pool, pool, file_limit=4, char_budget=700, min_chunk_chars=0
-    )
-
-    # a and b fit; c would overflow and is skipped, so the smaller d still fits.
-    assert [candidate.chunk.chunk_id for candidate in stitched] == ["a", "b", "d"]
-    assert sum(len(candidate.text) for candidate in stitched) == 650
-
-
-def test_sections_shorter_than_the_floor_are_not_evidence():
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("thin", DOCUMENT, 0, 100, path="thin.md"),
-            slice_chunk("thick", DOCUMENT, 0, 400, path="thick.md"),
-        ]
-    )
-    stitched = stitch_evidence(
-        pool, pool, file_limit=3, char_budget=10_000, min_chunk_chars=200
-    )
-
-    assert [candidate.chunk.chunk_id for candidate in stitched] == ["thick"]
-
-
-def test_the_file_limit_still_caps_distinct_files():
-    pool = build_rerank_candidates(
-        [
-            slice_chunk("a", DOCUMENT, 0, 400, path=f"{name}.md")
-            for name in ("a", "b", "c", "d")
-        ]
-    )
-    stitched = stitch_evidence(
-        pool, pool, file_limit=2, char_budget=10_000, min_chunk_chars=0
-    )
-
-    assert len({tuple(c.chunk.source_path) for c in stitched}) == 2
 
 
 def test_exploration_returns_full_text_for_discovered_chunks():
@@ -1060,11 +707,11 @@ def test_exploration_returns_full_text_for_discovered_chunks():
         llm_caller=caller,
     )
 
-    assert [c.chunk.chunk_id for c in result.evidence_pool] == ["initial", "reset"]
-    assert result.evidence_pool[1].text == LONG_TEXT
+    assert [c.chunk.chunk_id for c in result.ranked] == ["reset"]
+    assert result.ranked[0].chunk.text == LONG_TEXT
 
 
-def test_the_llm_path_stitches_sections_its_searches_discovered():
+def test_llm_selection_restores_full_text_for_ranked_discoveries():
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 
     initial = slice_chunk("first", DOCUMENT, 0, 200)
@@ -1093,9 +740,8 @@ def test_the_llm_path_stitches_sections_its_searches_discovered():
     seen_by_llm = json.loads(caller.call_args.args[1])["candidates"]
     assert all(candidate["truncated"] for candidate in seen_by_llm)
     assert len(retrieval.evidence) == 1
-    assert retrieval.evidence[0].chunk.chunk_id == "first"
-    assert retrieval.evidence[0].text == DOCUMENT[0:400]
-    assert retrieval.evidence[0].all_chunk_ids() == ("first", "second")
+    assert retrieval.evidence[0].chunk.chunk_id == "second"
+    assert retrieval.evidence[0].text == DOCUMENT[200:400]
 
 
 def test_the_same_question_drives_recall_and_reranking(monkeypatch):
@@ -1150,7 +796,7 @@ def test_llm_chunk_limit_only_applies_to_the_llm_reranker(monkeypatch):
     monkeypatch.setattr(
         retrieve_pipeline,
         "explore_evidence",
-        Mock(return_value=ExplorationResult(candidates, candidates, None, "stub", {})),
+        Mock(return_value=ExplorationResult(candidates, None, "stub", {})),
     )
 
     class StubReranker:
@@ -1191,7 +837,7 @@ def test_llm_chunk_limit_falls_back_and_is_validated(monkeypatch):
     monkeypatch.setattr(
         retrieve_pipeline,
         "explore_evidence",
-        Mock(return_value=ExplorationResult([], [], None, "stub", {})),
+        Mock(return_value=ExplorationResult([], None, "stub", {})),
     )
 
     # Unset: the LLM reranker uses chunk_limit like every other strategy.
@@ -1225,7 +871,7 @@ def test_the_llm_budgets_reach_the_exploration(monkeypatch):
     import rag_engine.engine.retrieve.pipeline as retrieve_pipeline
 
     monkeypatch.setattr(retrieve_pipeline, "retrieve_candidate_chunks", lambda **k: [])
-    explore = Mock(return_value=ExplorationResult([], [], None, "stub", {}))
+    explore = Mock(return_value=ExplorationResult([], None, "stub", {}))
     monkeypatch.setattr(retrieve_pipeline, "explore_evidence", explore)
 
     question = "How should I diagnose a worker timeout?"
@@ -1283,133 +929,6 @@ def test_max_candidates_must_cover_the_supplement_limit(tmp_path):
         load_config(path)
 
 
-def test_a_file_that_contributes_nothing_does_not_spend_a_file_slot():
-    """file_limit must count files that contributed evidence, not files seen.
-
-    a.md's only section is larger than the budget, so it is skipped. That must
-    not block d.md, which fits.
-    """
-
-    ranked = build_rerank_candidates(
-        [
-            slice_chunk("A", DOCUMENT, 0, 900, path="a.md"),
-            slice_chunk("B", DOCUMENT, 0, 300, path="b.md"),
-            slice_chunk("C", DOCUMENT, 0, 150, path="c.md"),
-            slice_chunk("D", DOCUMENT, 0, 40, path="d.md"),
-        ]
-    )
-    selected = stitch_evidence(
-        ranked, ranked, file_limit=3, char_budget=500, min_chunk_chars=0
-    )
-
-    assert [candidate.chunk.chunk_id for candidate in selected] == ["B", "C", "D"]
-    assert sum(len(candidate.text) for candidate in selected) == 490
-
-
-def test_a_section_below_the_floor_does_not_spend_a_file_slot():
-    ranked = build_rerank_candidates(
-        [
-            slice_chunk("thin", DOCUMENT, 0, 100, path="thin.md"),
-            slice_chunk("B", DOCUMENT, 0, 300, path="b.md"),
-            slice_chunk("C", DOCUMENT, 0, 300, path="c.md"),
-            slice_chunk("E", DOCUMENT, 0, 300, path="e.md"),
-        ]
-    )
-    selected = stitch_evidence(
-        ranked, ranked, file_limit=3, char_budget=10_000, min_chunk_chars=200
-    )
-
-    assert [candidate.chunk.chunk_id for candidate in selected] == ["B", "C", "E"]
-
-
-def test_one_file_can_contribute_several_sections():
-    """The cap is on distinct contributing files, not on sections."""
-
-    ranked = build_rerank_candidates(
-        [
-            slice_chunk("a1", DOCUMENT, 0, 300, path="a.md", section="S1"),
-            slice_chunk("a2", DOCUMENT, 300, 600, path="a.md", section="S2"),
-            slice_chunk("b1", DOCUMENT, 0, 300, path="b.md", section="S1"),
-        ]
-    )
-    selected = stitch_evidence(
-        ranked, ranked, file_limit=1, char_budget=10_000, min_chunk_chars=0
-    )
-
-    assert [candidate.chunk.chunk_id for candidate in selected] == ["a1", "a2"]
-
-
-@pytest.mark.parametrize("rank_limit", [None, 15])
-def test_rank_cutoff_excludes_late_chunks_from_selected_section(rank_limit):
-    records = []
-    for index in range(17):
-        record = chunk(str(index), text=f"Step {index:02d}. ")
-        record.start_offset = index * 9
-        record.end_offset = (index + 1) * 9
-        records.append(record)
-    pool = build_rerank_candidates(records)
-    result = stitch_evidence(
-        pool,
-        pool,
-        file_limit=3,
-        char_budget=10_000,
-        evidence_rank_limit=rank_limit,
-    )
-    expected = 17 if rank_limit is None else 15
-    assert len(result) == 1
-    assert result[0].all_chunk_ids() == tuple(str(i) for i in range(expected))
-    assert result[0].text == "".join(record.text for record in records[:expected])
-
-
-def test_rank_cutoff_is_global_and_does_not_fill_rejected_ranks():
-    records = [
-        chunk("oversized", "a.md", "x" * 100),
-        chunk("accepted", "b.md", "Use this step."),
-        chunk("late-same-file", "b.md", "Another section."),
-        chunk("late-new-file", "c.md", "A third file."),
-    ]
-    records[2].section = "Other section"
-    pool = build_rerank_candidates(records)
-    result = stitch_evidence(
-        pool,
-        pool,
-        file_limit=3,
-        char_budget=80,
-        evidence_rank_limit=2,
-    )
-    assert [item.all_chunk_ids() for item in result] == [("accepted",)]
-
-
-def test_rank_cutoff_does_not_restore_unranked_pool_chunks():
-    pool = build_rerank_candidates(
-        [
-            chunk("ranked", text="Accepted."),
-            chunk("unranked", text="Unranked material must not replace the anchor."),
-        ]
-    )
-    result = stitch_evidence(
-        pool[:1],
-        pool,
-        file_limit=3,
-        char_budget=10_000,
-        evidence_rank_limit=15,
-    )
-    assert result[0].all_chunk_ids() == ("ranked",)
-    assert result[0].text == "Accepted."
-
-
-@pytest.mark.parametrize("rank_limit", [0, -1, 1.5, True, "15"])
-def test_rank_cutoff_requires_a_positive_integer(rank_limit):
-    with pytest.raises(ValueError, match="evidence_rank_limit"):
-        stitch_evidence(
-            [],
-            [],
-            file_limit=3,
-            char_budget=100,
-            evidence_rank_limit=rank_limit,
-        )
-
-
 def test_metadata_scoring_uses_only_distinct_source_labels():
     from rag_engine.engine.rerank.cross_encoder.strategy import scoring_passage
 
@@ -1419,14 +938,16 @@ def test_metadata_scoring_uses_only_distinct_source_labels():
     candidate.chunk.metadata["document_title"] = "Makita_XFD12"
     candidate.chunk.section = "Makita XFD12 > Page-0004 > Controls > Setup"
 
-    assert scoring_passage(candidate, "none") == candidate.text
-    assert scoring_passage(candidate, "manual") == "Makita XFD12\n" + candidate.text
-    assert scoring_passage(candidate, "section") == "Controls\n" + candidate.text
+    assert scoring_passage(candidate, "none") == candidate.chunk.text
+    assert (
+        scoring_passage(candidate, "manual") == "Makita XFD12\n" + candidate.chunk.text
+    )
+    assert scoring_passage(candidate, "section") == "Controls\n" + candidate.chunk.text
     assert (
         scoring_passage(candidate, "both")
-        == "Makita XFD12 > Controls\n" + candidate.text
+        == "Makita XFD12 > Controls\n" + candidate.chunk.text
     )
-    assert candidate.text == "## Setup\nHold the switch."
+    assert candidate.chunk.text == "## Setup\nHold the switch."
 
 
 def test_reranker_drops_only_prefixes_that_overflow(monkeypatch):
@@ -1453,7 +974,7 @@ def test_reranker_drops_only_prefixes_that_overflow(monkeypatch):
         ("query", "Procedure\nFits"),
         ("query", "Longer source text"),
     ]
-    assert [candidate.text for candidate in candidates] == [
+    assert [candidate.chunk.text for candidate in candidates] == [
         "Fits",
         "Longer source text",
     ]

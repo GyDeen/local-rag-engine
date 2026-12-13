@@ -7,7 +7,7 @@ from types import ModuleType
 import pytest
 
 from rag_engine.cli import answer as answer_alarm
-from rag_engine.engine.rerank.candidate import RerankCandidate
+from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
 
@@ -33,7 +33,7 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
         metadata={},
     )
     retrieval = RetrievalResult(
-        evidence=[RerankCandidate(chunk=chunk, text="Reset the alarm.")],
+        evidence=[Evidence(chunk, chunk.text)],
         strategy="none",
         stop_reason="strategy_selected",
     )
@@ -142,7 +142,7 @@ def _make_fresh_harness(tmp_path, monkeypatch):
         metadata={},
     )
     retrieval = RetrievalResult(
-        evidence=[RerankCandidate(chunk=chunk, text="Reset the alarm.")],
+        evidence=[Evidence(chunk, chunk.text)],
         strategy="none",
         stop_reason="strategy_selected",
     )

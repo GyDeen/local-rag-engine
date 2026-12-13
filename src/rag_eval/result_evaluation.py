@@ -12,8 +12,14 @@ from rag_eval.cosine.result_evaluation import (
 def summarize_question_results(results: list[dict]) -> dict:
     """Aggregate populated scores and count cases by answerability."""
     summary = {"cases": len(results)}
-    for metric in ("gold_source_recall", "gold_page_recall", "gold_section_recall"):
-        values = [row[metric] for row in results if row[metric] is not None]
+    for metric in (
+        "gold_source_recall",
+        "gold_page_recall",
+        "gold_section_recall",
+        "expanded_gold_page_recall",
+        "distinct_page_recall",
+    ):
+        values = [row[metric] for row in results if row.get(metric) is not None]
         summary[f"mean_{metric}"] = statistics.mean(values) if values else None
         summary[f"{metric}_cases"] = len(values)
     answerable = [row for row in results if row["expected_answerable"] is True]
