@@ -93,6 +93,7 @@ class LLMReranker(RerankStrategy):
         previous_decision: dict[str, Any] | None = None,
         search_history: Sequence[dict[str, Any]] = (),
         instruction: str | None = None,
+        char_limits: dict[str, int] | None = None,
     ) -> RerankDecision:
         """Run one LLM judgement and return both outputs of that single call.
 
@@ -101,6 +102,21 @@ class LLMReranker(RerankStrategy):
         repeats work already done.
         """
 
+        passages = []
+        for candidate in candidates:
+            chunk = candidate.chunk
+            limit = char_limits.get(chunk.chunk_id) if char_limits else None
+            text = chunk.text[:limit]
+            passages.append(
+                {
+                    "chunk_id": chunk.chunk_id,
+                    "path": "/".join(chunk.source_path),
+                    "section": chunk.section,
+                    "text": text,
+                    "truncated": len(text) < len(chunk.text),
+                }
+            )
+
         payload: dict[str, Any] = {
             "question": query,
             "input_context": input_context,
@@ -108,16 +124,7 @@ class LLMReranker(RerankStrategy):
             "remaining_search_rounds": remaining_search_rounds,
             "previous_decision": previous_decision,
             "search_history": list(search_history),
-            "candidates": [
-                {
-                    "chunk_id": candidate.chunk.chunk_id,
-                    "path": "/".join(candidate.chunk.source_path),
-                    "section": candidate.chunk.section,
-                    "text": candidate.text,
-                    "truncated": candidate.truncated,
-                }
-                for candidate in candidates
-            ],
+            "candidates": passages,
         }
         if instruction:
             payload["instruction"] = instruction

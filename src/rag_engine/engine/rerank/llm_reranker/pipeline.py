@@ -49,10 +49,9 @@ DEFAULT_MAX_CANDIDATES = 100
 
 @dataclass(slots=True)
 class ExplorationResult:
-    """Ranked candidates, full-text stitching pool, and the exploration trace."""
+    """Ranked candidates and the exploration trace."""
 
     ranked: list[RerankCandidate]
-    evidence_pool: list[RerankCandidate]
     assessment: EvidenceAssessment | None
     stop_reason: str
     trace: dict[str, Any]
@@ -82,34 +81,21 @@ def _bound_candidates(
     candidates: Iterable[RerankCandidate],
     max_chars: int,
     chunk_chars: int,
-) -> list[RerankCandidate]:
-    """Bound how much passage text reaches the LLM."""
-
-    loaded: list[RerankCandidate] = []
-    used = 0
-    ids: set[str] = set()
-
+) -> tuple[list[RerankCandidate], dict[str, int]]:
+    """Allocate the judge's prompt budget without changing the ranked objects."""
+    loaded = []
+    limits = {}
     for candidate in candidates:
-        chunk_id = candidate.chunk.chunk_id
-        if chunk_id in ids:
-            continue
-        if used >= max_chars:
+        if max_chars <= 0:
             break
-        available = min(chunk_chars, max_chars - used)
-        text = candidate.text[:available]
-        loaded.append(
-            RerankCandidate(
-                chunk=candidate.chunk,
-                text=text,
-                score=candidate.score,
-                truncated=candidate.truncated or len(candidate.text) > available,
-                chunk_ids=candidate.chunk_ids,
-            )
-        )
-        used += len(text)
-        ids.add(chunk_id)
-
-    return loaded
+        chunk = candidate.chunk
+        if chunk.chunk_id in limits:
+            continue
+        size = min(len(chunk.text), chunk_chars, max_chars)
+        limits[chunk.chunk_id] = size
+        loaded.append(candidate)
+        max_chars -= size
+    return loaded, limits
 
 
 @log_operation("Evidence exploration", error_type=RetrievalError)
@@ -131,7 +117,7 @@ def explore_evidence(
     filters: SearchFilters | None = None,
     hybrid_search: bool = True,
 ) -> ExplorationResult:
-    """Return ranked candidates and the complete pool for evidence stitching.
+    """Return ranked candidates with their original indexed chunks.
 
     ``max_rounds`` counts supplementary search rounds after the initial
     judgement, so by default there is one initial judgement and up to two rounds
@@ -167,9 +153,10 @@ def explore_evidence(
     elif getattr(rerank_strategy, "file_limit") != file_limit:
         raise ValueError("file_limit must match the configured LLM reranker")
     judge: Callable[..., RerankDecision] = getattr(rerank_strategy, "judge")
-    evidence_pool = build_rerank_candidates(initial_chunks)
-    pool = _bound_candidates(evidence_pool, pool_char_budget, pool_chunk_chars)
-    seen = {candidate.chunk.chunk_id for candidate in pool}
+    pool, limits = _bound_candidates(
+        build_rerank_candidates(initial_chunks), pool_char_budget, pool_chunk_chars
+    )
+    seen = set(limits)
     attempted: set[str] = set()
     history: list[dict[str, Any]] = []
     judgments: list[dict[str, Any]] = []
@@ -188,13 +175,14 @@ def explore_evidence(
     }
 
     if not pool:
-        return ExplorationResult([], evidence_pool, None, "no_candidates", trace)
+        return ExplorationResult([], None, "no_candidates", trace)
 
     stop_reason = "round_budget"
     for round_index in range(max_rounds + 1):
         outcome = judge(
             query,
             pool,
+            char_limits=limits,
             input_context=input_context,
             remaining_search_rounds=max_rounds - round_index,
             previous_decision=judgments[-1]["decision"] if judgments else None,
@@ -228,6 +216,7 @@ def explore_evidence(
             outcome = judge(
                 query,
                 pool,
+                char_limits=limits,
                 input_context=input_context,
                 remaining_search_rounds=max_rounds - round_index,
                 previous_decision=decision,
@@ -287,21 +276,17 @@ def explore_evidence(
         # evidence ahead of unselected old candidates in the remaining half.
         if fresh:
             fresh_candidates = build_rerank_candidates(fresh)
-            new_pool = _bound_candidates(
+            new_pool, new_limits = _bound_candidates(
                 fresh_candidates, pool_char_budget // 2, pool_chunk_chars
             )
-            new_ids = {candidate.chunk.chunk_id for candidate in new_pool}
-            # Keep the full text of admitted discoveries for section stitching.
-            evidence_pool.extend(
-                candidate
-                for candidate in fresh_candidates
-                if candidate.chunk.chunk_id in new_ids
+            remaining = pool_char_budget - sum(new_limits.values())
+            retained, limits = _bound_candidates(
+                selected + pool, remaining, pool_chunk_chars
             )
-            remaining = pool_char_budget - sum(len(c.text) for c in new_pool)
-            retained = _bound_candidates(selected + pool, remaining, pool_chunk_chars)
             pool = retained + new_pool
-            seen.update(new_ids)
+            limits.update(new_limits)
+            seen.update(new_limits)
         # Even an empty search is shown once so the LLM can reformulate its query.
 
     trace["decision"] = decision
-    return ExplorationResult(selected, evidence_pool, assessment, stop_reason, trace)
+    return ExplorationResult(selected, assessment, stop_reason, trace)
