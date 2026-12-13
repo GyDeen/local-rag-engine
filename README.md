@@ -39,7 +39,7 @@ flowchart TD
 
     HTTP["FastAPI"] --> Runtime["Shared retrieval runtime"]
     Evaluation["Offline evaluation"] --> Runtime
-    Runtime --> Retrieval["Hybrid search, rerank, and stitch"]
+    Runtime --> Retrieval["Hybrid search, rerank, and expand"]
     Index --> Retrieval
     Retrieval --> Evidence["Cited evidence"]
     Evidence --> Answer["Optional answer generation"]
@@ -75,9 +75,11 @@ client integration.
 
 ### Generation evidence
 
-Answer generation expands outward from the highest-ranked chunk using the index's
-document-local chunk IDs. Passages appear in source order, keep their section and
-citation IDs, and omit overlapping text. The prompt budget includes the question,
+Retrieval reserves the first three ranked chunks in order, including chunks
+from the same page. Each keeps its citation ID. Remaining space goes to nearby
+chunks in the same document, one distance at a time across anchors. Overlapping
+source text is trimmed. If the anchors exceed the budget, the last one that
+fits may be partial. The prompt budget includes the question,
 instructions, passage labels, request context, 32 tokens for chat formatting, and
 an answer allowance of one eighth of the window capped at 1,024 tokens.
 An oversized passage contributes the portion closest to the anchor.
@@ -90,4 +92,4 @@ Without a local tokenizer it budgets one token per UTF-8 byte of message content
 
 To measure the expanded evidence without running generation, pass
 `--generation-context-length 1024` to `rag_eval.benchmarks.run`. Omitting the
-option in retrieval-only runs retains the existing section-stitching benchmark.
+option in retrieval-only runs uses a 6,000-character budget by default.

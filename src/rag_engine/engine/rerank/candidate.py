@@ -1,7 +1,5 @@
-from __future__ import annotations
-
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
@@ -9,54 +7,43 @@ from rag_engine.engine.vector_store.database_metadata_model import Chunk
 
 @dataclass(slots=True)
 class RerankCandidate:
-    """A retrieved chunk whose document text is ready for reranking.
-
-    ``score`` can carry the normalized Stage 1 retrieval score. The
-    cross-encoder replaces it with its final score.
-
-    ``chunk_ids`` names every indexed chunk the text was stitched from, in
-    offset order, and stays empty while the candidate is exactly ``chunk``. A
-    stitched candidate therefore reports all of its sources instead of claiming
-    to be only the chunk it is anchored to.
-    """
+    """A chunk and its current ranking score. Only partial views carry an excerpt."""
 
     chunk: Chunk
-    text: str
     score: float | None = None
-    truncated: bool = False
-    chunk_ids: tuple[str, ...] = ()
+    excerpt: str | None = None
 
-    def all_chunk_ids(self) -> tuple[str, ...]:
-        """Every indexed chunk behind this candidate's text."""
+    @property
+    def text(self) -> str:
+        return self.chunk.text if self.excerpt is None else self.excerpt
 
-        return self.chunk_ids or (self.chunk.chunk_id,)
+    @property
+    def truncated(self) -> bool:
+        return self.excerpt is not None
 
 
 def to_stored(candidate: RerankCandidate) -> dict[str, Any]:
-    """Return the stored chunk record plus the text the candidate already holds.
-
-    The ID, offsets,
-    and token count describe the indexed anchor chunk. ``chunk_ids`` names all
-    source chunks when evidence spans a stitched section.
-    """
-
+    """Keep indexed provenance when rendering a shorter passage."""
+    chunk = candidate.chunk
     return {
-        **asdict(candidate.chunk),
+        "chunk_id": chunk.chunk_id,
+        "document_id": chunk.document_id,
+        "source_path": chunk.source_path,
+        "section": chunk.section,
+        "start_offset": chunk.start_offset,
+        "end_offset": chunk.end_offset,
+        "metadata": chunk.metadata,
+        "token_count": chunk.token_count,
         "text": candidate.text,
         "truncated": candidate.truncated,
-        "chunk_ids": list(candidate.all_chunk_ids()),
+        "chunk_ids": [chunk.chunk_id],
     }
 
 
 def build_rerank_candidates(
     chunks: Iterable[Chunk | RerankCandidate],
 ) -> list[RerankCandidate]:
-    """Wrap retrieved chunks with their stored text and evidence metadata."""
     return [
-        (
-            chunk
-            if isinstance(chunk, RerankCandidate)
-            else RerankCandidate(chunk=chunk, text=chunk.text)
-        )
-        for chunk in chunks
+        value if isinstance(value, RerankCandidate) else RerankCandidate(value)
+        for value in chunks
     ]

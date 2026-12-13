@@ -30,7 +30,7 @@ def validate_dense_weight(value: float) -> None:
 
 
 def validate_evidence_rank_limit(value: int | None) -> None:
-    """An unset cutoff preserves the full stitching pool."""
+    """An unset cutoff uses the default anchor count."""
     if value is not None and (type(value) is not int or value < 1):
         raise ValueError("evidence_rank_limit must be a positive integer or None")
 
@@ -41,8 +41,7 @@ RERANKERS = ("none", "cross_encoder", "llm")
 # More files reduced retrieval quality in the evidence-budget experiment.
 DEFAULT_FILE_LIMIT = 3
 
-# Characters of stitched documentation handed to answer generation.
+# Fallback budget for retrieval without a generation tokenizer.
 DEFAULT_EVIDENCE_CHAR_BUDGET = 6000
 
-# Sections whose stitched text is shorter than this are not evidence.
-DEFAULT_EVIDENCE_MIN_CHUNK_CHARS = 200
+DEFAULT_EVIDENCE_ANCHORS = 3

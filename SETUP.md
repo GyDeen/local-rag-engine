@@ -239,8 +239,8 @@ Settings include `OLLAMA_MODEL`, `OLLAMA_HOST`, `RAG_RETRIEVAL_ONLY`,
 server process and defaults to 1. `RAG_RETRIEVAL_QUEUE_SIZE` defaults to 32 waiting
 calls. When both limits are reached, the service returns HTTP 503 for new retrievals.
 
-Set `RAG_EVIDENCE_RANK_LIMIT` to a positive integer to limit stitching to the
-first ranked chunks. Leaving it unset uses the full candidate pool. The development
+Set `RAG_EVIDENCE_RANK_LIMIT` to the number of ranked chunks to reserve before
+expanding neighbours. The default is three. The development
 retrieval and answer commands accept the same cutoff via `--evidence-rank-limit`.
 If changing the model, pull its weights before startup.
 
