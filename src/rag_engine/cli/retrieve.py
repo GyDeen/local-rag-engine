@@ -12,7 +12,10 @@ from rag_engine.engine.rerank.factory import create_rerank_strategy
 from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
 from rag_engine.engine.rerank.llm_reranker.pipeline import MAX_SEARCH_ROUNDS
 from rag_engine.engine.retrieve.pipeline import retrieve_evidence
-from rag_engine.engine.vector_store.backends import open_database
+from rag_engine.engine.vector_store.backends import (
+    available_database_backends,
+    open_database,
+)
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.logging_config import configure_logging
 from rag_engine.settings import (
@@ -28,43 +31,42 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         description="Retrieve and rerank documentation chunks for a question.",
     )
     parser.add_argument("question", help="Question to submit to document retrieval.")
-    parser.add_argument(
-        "--database-backend",
-        default=DEFAULT_DATABASE_BACKEND,
-        help="Registered vector database backend.",
-    )
-    parser.add_argument(
+    index = parser.add_argument_group("Stored index")
+    backends = available_database_backends()
+    if len(backends) > 1:
+        index.add_argument(
+            "--database-backend", choices=backends, default=DEFAULT_DATABASE_BACKEND
+        )
+    else:
+        parser.set_defaults(
+            database_backend=backends[0] if backends else DEFAULT_DATABASE_BACKEND
+        )
+    index.add_argument(
         "--database-path",
         type=Path,
         default=DEFAULT_DATABASE_PATH,
-        help="Path used by the selected vector database backend.",
+        help="Directory containing the database (default %(default)s).",
     )
-    parser.add_argument(
+    index.add_argument(
         "--collection",
         default=DEFAULT_COLLECTION_NAME,
-        help="Vector collection or index name.",
+        help="Named index within that database (default %(default)s).",
     )
     add_model_arguments(parser)
     add_retrieval_arguments(parser)
-    parser.add_argument("--model", default=OLLAMA_MODEL)
-    parser.add_argument("--host", default=OLLAMA_HOST)
-    parser.add_argument(
+    llm = parser.add_argument_group("LLM reranking only")
+    llm.add_argument("--model", default=OLLAMA_MODEL)
+    llm.add_argument("--host", default=OLLAMA_HOST)
+    llm.add_argument(
         "--max-rounds",
         type=int,
         default=MAX_SEARCH_ROUNDS,
-        help="Maximum supplementary retrieval rounds; only used by --reranker llm.",
+        help="Maximum supplementary search rounds.",
     )
-    parser.add_argument(
-        "--file-limit",
-        "--section-limit",
-        "--limit",
-        dest="file_limit",
+    llm.add_argument(
+        "--llm-file-limit",
         type=int,
-        default=DEFAULT_FILE_LIMIT,
-        help=(
-            "Maximum number of unique source files to return "
-            f"(default: {DEFAULT_FILE_LIMIT})."
-        ),
+        help=f"Maximum sources the LLM judge may select (default {DEFAULT_FILE_LIMIT}).",
     )
     parser.add_argument(
         "--chunk-limit",
@@ -82,9 +84,19 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--evidence-rank-limit",
         type=int,
         default=None,
-        help="Only stitch the first N ranked chunks (default: no rank cutoff).",
+        help="Expand from the first N ranked chunks (default 3).",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--expansion-radius",
+        type=int,
+        help="Neighbours per side of each anchor (default 1, 0 for anchors only).",
+    )
+    args = parser.parse_args(argv)
+    if args.llm_file_limit is not None and args.reranker != "llm":
+        parser.error("--llm-file-limit requires --reranker llm")
+    if args.reranker == "llm" and args.llm_file_limit is None:
+        args.llm_file_limit = DEFAULT_FILE_LIMIT
+    return args
 
 
 def _chunk_to_evaluation_result(chunk: Chunk) -> dict[str, object]:
@@ -98,7 +110,6 @@ def _chunk_to_evaluation_result(chunk: Chunk) -> dict[str, object]:
         "start_offset": chunk.start_offset,
         "end_offset": chunk.end_offset,
         "token_count": chunk.token_count,
-        **({"table_context": chunk.table_context} if chunk.table_context else {}),
         "metadata": chunk.metadata,
     }
 
@@ -117,16 +128,20 @@ def main(argv: list[str] | None = None) -> int:
 
     embedder = SentenceTransformer(arguments.embedding_model)
 
-    llm_caller = None
+    llm_options = {}
     if arguments.reranker == "llm":
-        llm_caller = make_ollama_reranker(model=arguments.model, host=arguments.host)
+        llm_options = {
+            "llm_caller": make_ollama_reranker(
+                model=arguments.model, host=arguments.host
+            ),
+            "file_limit": arguments.llm_file_limit,
+        }
 
     rerank_strategy = create_rerank_strategy(
         arguments.reranker,
         cross_encoder_model=arguments.cross_encoder_model,
         dense_weight=arguments.dense_weight,
-        llm_caller=llm_caller,
-        file_limit=arguments.file_limit,
+        **llm_options,
     )
     retrieval = retrieve_evidence(
         query_text=arguments.question,
@@ -135,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
         reranker=arguments.reranker,
         chunk_limit=arguments.chunk_limit,
         evidence_rank_limit=arguments.evidence_rank_limit,
-        file_limit=arguments.file_limit,
+        expansion_radius=arguments.expansion_radius,
+        file_limit=arguments.llm_file_limit,
         rerank_strategy=rerank_strategy,
         hybrid_search=arguments.hybrid_search,
         max_rounds=arguments.max_rounds,

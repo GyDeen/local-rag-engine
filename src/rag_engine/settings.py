@@ -41,7 +41,13 @@ RERANKERS = ("none", "cross_encoder", "llm")
 # More files reduced retrieval quality in the evidence-budget experiment.
 DEFAULT_FILE_LIMIT = 3
 
-# Fallback budget for retrieval without a generation tokenizer.
+# Legacy character budget for evaluation configurations.
 DEFAULT_EVIDENCE_CHAR_BUDGET = 6000
 
 DEFAULT_EVIDENCE_ANCHORS = 3
+DEFAULT_EXPANSION_RADIUS = 1
+
+
+def validate_expansion_radius(radius: int | None) -> None:
+    if radius is not None and (type(radius) is not int or radius < 0):
+        raise ValueError("expansion_radius must be a nonnegative integer or None")

@@ -9,8 +9,8 @@ from rag_engine.engine.llm.answer_validation import (
 )
 from rag_engine.engine.llm.evidence import UNKNOWN, build_doc_refs, normalise_chunks
 from rag_engine.engine.llm.prompts import SYSTEM_PROMPT, build_user_prompt
-from rag_engine.engine.rerank.candidate import to_stored
 from rag_engine.engine.rerank.llm_reranker.strategy import LLMCaller
+from rag_engine.engine.retrieve.evidence import to_stored
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
 from rag_engine.exceptions import GenerationError
 from rag_engine.logging_config import log_operation
