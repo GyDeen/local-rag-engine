@@ -17,7 +17,7 @@ from rag_engine.engine.parse_input.input_processing import (
     prepare_retrieval,
 )
 from rag_engine.engine.rerank.base import RerankStrategy
-from rag_engine.engine.rerank.candidate import RerankCandidate, build_rerank_candidates
+from rag_engine.engine.rerank.candidate import RerankCandidate
 from rag_engine.engine.rerank.factory import create_rerank_strategy
 from rag_engine.engine.rerank.llm_reranker.pipeline import (
     DEFAULT_MAX_CANDIDATES,
@@ -27,15 +27,15 @@ from rag_engine.engine.rerank.llm_reranker.pipeline import (
     MAX_SEARCH_ROUNDS,
     explore_evidence,
 )
-from rag_engine.engine.rerank.selection import stitch_evidence
+from rag_engine.engine.retrieve.evidence import Evidence
+from rag_engine.engine.retrieve.locality import EvidenceFits, expand_local
 from rag_engine.engine.vector_store.base import ChunkSearch, search_index
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import RetrievalError
 from rag_engine.logging_config import log_operation
 from rag_engine.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
-    DEFAULT_EVIDENCE_CHAR_BUDGET,
-    DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
+    DEFAULT_EVIDENCE_ANCHORS,
     DEFAULT_FILE_LIMIT,
     validate_evidence_rank_limit,
 )
@@ -45,14 +45,15 @@ from rag_engine.settings import (
 class RetrievalResult:
     """The evidence selected for one request, plus how it was selected.
 
-    The result is after reranking and evidence stitching.
+    The result is after reranking and neighbour expansion.
     """
 
-    evidence: list[RerankCandidate]
+    evidence: list[Evidence]
     strategy: str
     stop_reason: str
     assessment: EvidenceAssessment | None = None
     trace: dict[str, Any] = field(default_factory=dict)
+    ranked: list[RerankCandidate] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         """Build cleaner retrieval result and convert into a form that can be stored as json file"""
@@ -63,9 +64,7 @@ class RetrievalResult:
             "stop_reason": self.stop_reason,
             "sufficient": None if assessment is None else assessment.sufficient,
             "selected_chunk_ids": [
-                chunk_id
-                for candidate in self.evidence
-                for chunk_id in candidate.all_chunk_ids()
+                candidate.chunk.chunk_id for candidate in self.evidence
             ],
             "selected_files": list(
                 dict.fromkeys("/".join(c.chunk.source_path) for c in self.evidence)
@@ -134,10 +133,7 @@ def search_candidate_chunks(
         chunk_limit,
         hybrid_search=hybrid_search,
     )
-    candidates = build_rerank_candidates((chunk for chunk, _ in hits))
-    for candidate, (_, score) in zip(candidates, hits, strict=True):
-        candidate.score = score
-    return candidates
+    return [RerankCandidate(chunk, score) for chunk, score in hits]
 
 
 @log_operation("Retrieval", error_type=RetrievalError)
@@ -149,21 +145,22 @@ def retrieve_evidence(
     reranker: str = "cross_encoder",
     chunk_limit: int = 50,
     llm_chunk_limit: int | None = None,
-    file_limit: int = DEFAULT_FILE_LIMIT,
+    file_limit: int | None = None,
     cross_encoder_model: str = DEFAULT_CROSS_ENCODER_MODEL,
     hybrid_search: bool = True,
     rerank_strategy: RerankStrategy | None = None,
     llm_caller: LLMCaller | None = None,
     max_rounds: int = MAX_SEARCH_ROUNDS,
     input_context: Mapping[str, Any] | None = None,
-    evidence_char_budget: int = DEFAULT_EVIDENCE_CHAR_BUDGET,
-    evidence_min_chunk_chars: int = DEFAULT_EVIDENCE_MIN_CHUNK_CHARS,
+    evidence_char_budget: int | None = None,
+    expansion_radius: int | None = None,
     evidence_rank_limit: int | None = None,
     llm_pool_char_budget: int = DEFAULT_POOL_CHAR_BUDGET,
     llm_pool_chunk_chars: int = DEFAULT_POOL_CHUNK_CHARS,
     llm_supplement_limit: int = DEFAULT_SUPPLEMENT_LIMIT,
     llm_max_candidates: int = DEFAULT_MAX_CANDIDATES,
     filters: SearchFilters | None = None,
+    evidence_fits: EvidenceFits | None = None,
 ) -> RetrievalResult:
     """Retrieve and select evidence for a free-form question.
 
@@ -178,12 +175,11 @@ def retrieve_evidence(
     ``"none"``
         Keep the Stage 1 ranking without a second-stage model.
 
-    Whichever strategy orders the candidates, the same rule turns that order
-    into evidence: the chosen sections are completed from the candidate pool and
-    stitched into contiguous text, up to ``evidence_char_budget`` characters over
-    at most ``file_limit`` files. When ``evidence_rank_limit`` is set, only the
-    first N ordered chunks may contribute, including during section completion.
-    With no reranker this cutoff uses the Stage 1 order.
+    Reserve the first ranked chunks (default three) before adding neighbours.
+    Only an explicit file limit restricts ordinary ranked anchors. The LLM
+    judge has its own default file limit. Retrieval alone returns whole
+    neighbours within the requested radius.
+    Explicit prompt or character budgets allow a partial final passage.
 
     The four ``llm_*`` budgets bound what the LLM judge is shown: the character
     budget for its whole candidate pool, the per-chunk ceiling inside that pool,
@@ -201,12 +197,24 @@ def retrieve_evidence(
     strategy, it must implement the interface for that mode.
     """
     validate_evidence_rank_limit(evidence_rank_limit)
-    if file_limit < 1:
+    if evidence_char_budget is not None and evidence_char_budget < 1:
+        raise ValueError("evidence_char_budget must be positive")
+    if file_limit is None and reranker == "llm":
+        file_limit = DEFAULT_FILE_LIMIT
+    if file_limit is not None and file_limit < 1:
         raise ValueError("File limit must be at least 1")
-    if chunk_limit < file_limit:
-        raise ValueError("Chunk limit must be at least the file limit")
-    if llm_chunk_limit is not None and llm_chunk_limit < file_limit:
-        raise ValueError("LLM chunk limit must be at least the file limit")
+    if chunk_limit < (file_limit or 1):
+        raise ValueError(
+            "Chunk limit must be at least the file limit"
+            if file_limit
+            else "Chunk limit must be at least 1"
+        )
+    if llm_chunk_limit is not None and llm_chunk_limit < (file_limit or 1):
+        raise ValueError(
+            "LLM chunk limit must be at least the file limit"
+            if file_limit
+            else "LLM chunk limit must be at least 1"
+        )
 
     prepared = prepare_retrieval(query_text, filters=filters)
     if rerank_strategy is None and reranker != "none":
@@ -214,7 +222,7 @@ def retrieve_evidence(
             reranker,
             cross_encoder_model=cross_encoder_model,
             llm_caller=llm_caller,
-            file_limit=file_limit,
+            file_limit=file_limit or DEFAULT_FILE_LIMIT,
         )
 
     candidate_limit = (
@@ -239,7 +247,7 @@ def retrieve_evidence(
             embedder=embedder,
             database=database,
             rerank_strategy=rerank_strategy,
-            file_limit=file_limit,
+            file_limit=file_limit or DEFAULT_FILE_LIMIT,
             max_rounds=max_rounds,
             supplement_limit=llm_supplement_limit,
             max_candidates=llm_max_candidates,
@@ -250,7 +258,6 @@ def retrieve_evidence(
             hybrid_search=hybrid_search,
         )
         ranked = exploration.ranked
-        pool = exploration.evidence_pool
         assessment = exploration.assessment
         stop_reason = exploration.stop_reason
         trace = exploration.trace
@@ -273,15 +280,27 @@ def retrieve_evidence(
             else:
                 ranked = rerank_strategy.rerank(prepared.query_text, pool)
 
+    anchor_count = evidence_rank_limit or DEFAULT_EVIDENCE_ANCHORS
+    anchors = [item.chunk for item in ranked[:anchor_count]]
+
+    if evidence_fits is None and evidence_char_budget is not None:
+
+        def fits(items: list[Evidence]) -> bool:
+            return sum(len(item.text) for item in items) <= evidence_char_budget
+
+        evidence_fits = fits
+
+    evidence = expand_local(
+        anchors,
+        getattr(database, "get_chunk_by_id", None),
+        evidence_fits,
+        prepared.metadata_filter or SearchFilters(),
+        file_limit=file_limit,
+        radius=expansion_radius,
+    )
     return RetrievalResult(
-        evidence=stitch_evidence(
-            ranked,
-            pool,
-            file_limit=file_limit,
-            char_budget=evidence_char_budget,
-            min_chunk_chars=evidence_min_chunk_chars,
-            evidence_rank_limit=evidence_rank_limit,
-        ),
+        evidence=evidence,
+        ranked=ranked,
         strategy=reranker,
         stop_reason=stop_reason,
         assessment=assessment,
