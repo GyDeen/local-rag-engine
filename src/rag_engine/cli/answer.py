@@ -42,6 +42,7 @@ from rag_engine.settings import (
     DEFAULT_DATABASE_PATH,
     DEFAULT_FILE_LIMIT,
     PROJECT_ROOT,
+    rerank_metadata_mode,
 )
 
 DEFAULT_ANSWER_CACHE_DIR = PROJECT_ROOT / "data/answer_cache"
@@ -91,6 +92,8 @@ def _answer_cache_key(arguments: argparse.Namespace) -> str:
             "context_length": arguments.context_length,
             "file_limit": arguments.limit,
             "chunk_limit": arguments.chunk_limit,
+            "rerank_limit": arguments.rerank_limit,
+            "rerank_metadata": rerank_metadata_mode(),
             "evidence_rank_limit": arguments.evidence_rank_limit,
             "max_rounds": arguments.max_rounds,
         },
@@ -280,6 +283,7 @@ def main(argv: list[str] | None = None) -> int:
         database=database,
         reranker=arguments.reranker,
         chunk_limit=arguments.chunk_limit,
+        rerank_limit=arguments.rerank_limit,
         evidence_rank_limit=arguments.evidence_rank_limit,
         file_limit=arguments.limit,
         rerank_strategy=rerank_strategy,
