@@ -501,6 +501,27 @@ def _first_h1_title(text: str) -> str | None:
     return None
 
 
+def _document_title(
+    text: str, file: Path, metadata: Mapping[str, MetadataValue]
+) -> str:
+    """Prefer a supplied title, then a Markdown H1, then the original file stem."""
+    title = metadata.get("document_title")
+    if isinstance(title, str) and title.strip():
+        return title.strip()
+    heading = _first_h1_title(text)
+    if heading:
+        return heading
+    source = metadata.get("source_document")
+    if isinstance(source, str) and source.strip():
+        stem = Path(source.strip()).stem
+    else:
+        stem = file.stem
+        if stem.lower().endswith(".pdf"):
+            stem = stem[:-4]
+    stem = stem.replace("-", " ")
+    return stem.title() if stem.islower() else stem
+
+
 def _page_ranges(text: str, spans: Sequence[Mapping[str, int]], document_id: str):
     """Validate manifest offsets so stale boundaries cannot silently drop text."""
     if not spans:
@@ -549,12 +570,7 @@ def chunk_markdown_file(
             extract_document_metadata(text.splitlines(), metadata_fields, document_id)
         )
     metadata_defaults.update(document_metadata or {})
-    supplied_title = metadata_defaults.get("document_title")
-    document_title = (
-        supplied_title.strip()
-        if isinstance(supplied_title, str) and supplied_title.strip()
-        else _first_h1_title(text) or source_file.stem.replace("-", " ").title()
-    )
+    document_title = _document_title(text, source_file, metadata_defaults)
     metadata_defaults["document_title"] = document_title
     metadata = {
         key: value

@@ -64,9 +64,10 @@ def main(argv: list[str] | None = None) -> int:
 
     configure_logging()
     arguments = _parse_arguments(argv)
+    index = arguments.settings.index
     metadata = None
-    if arguments.metadata is not None:
-        metadata = json.loads(arguments.metadata.read_text(encoding="utf-8"))
+    if index.metadata is not None:
+        metadata = json.loads(index.metadata.read_text(encoding="utf-8"))
         if not isinstance(metadata, dict) or any(
             not isinstance(value, dict) for value in metadata.values()
         ):
@@ -75,15 +76,14 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     metadata_fields = None
-    if arguments.metadata_fields is not None:
+    if index.metadata_fields is not None:
         metadata_fields = TypeAdapter(
             dict[MetadataKey, MetadataFieldRule]
-        ).validate_json(arguments.metadata_fields.read_bytes())
+        ).validate_json(index.metadata_fields.read_bytes())
 
     from sentence_transformers import SentenceTransformer
 
     retrieval = arguments.settings.retrieval
-    index = arguments.settings.index
     count = create_database(
         embedder=SentenceTransformer(retrieval.embedding_model),
         docs_root=index.docs_root,

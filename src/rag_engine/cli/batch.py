@@ -7,7 +7,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from rag_engine.runtime.profile import Settings
+from rag_engine.runtime.config import Settings
 from rag_engine.runtime.service import question_result
 from rag_engine.serving.answers import answer_evidence_fits, answer_question
 from rag_eval import judge_results
@@ -16,6 +16,8 @@ from rag_eval.cases import load_question_cases, reference_answers
 
 
 def _benchmark(config: Settings) -> int:
+    if config.retrieval.reranker == "llm":
+        raise ValueError("Benchmarks support none or cross_encoder reranking")
     cases = load_cases(config.benchmark)
     service = config.build_service()
     args = config.benchmark

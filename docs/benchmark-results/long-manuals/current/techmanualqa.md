@@ -1,6 +1,8 @@
-# TechManualQA · page retrieval on page-bounded indexes
+# TechManualQA · previous results with character-based chunks
 
-Across 594 questions with the manual unknown, adding BM25 to BGE-M3 dense retrieval raised Page@1 from 392 to 408 and Page Recall@3 from 508 to 525. Reranking the full hybrid top 50 with MiniLM CE raised those counts to 438 and 540. On a 25-chunk hybrid shortlist, ModernBERT with section headings reached 495 at rank 1 and 561 in the top 3.
+The [token-budgeted baseline](../techmanualqa-token-budget.md) is pending. All scores on this page come from earlier runs.
+
+Across 594 questions with the manual unknown, adding BM25 to BGE-M3 dense retrieval raised Page@1 from 392 to 408 and Page Recall@3 from 508 to 525. Reranking the full hybrid top 50 with MiniLM CE raised those counts to 438 and 540. On a 25-chunk hybrid shortlist, ModernBERT with section headings reached 495 at rank 1 and 561 in the top 3 distinct pages. The first three ranked chunks covered 555 gold pages.
 
 These runs used character-based page-local chunking. Their chunks fit the indicated embedder. The tables preserve the page-level comparisons, including the setup transferred to TechQA. The full corpus has 594 scoreable questions and the curated corpus has 90.
 
@@ -25,6 +27,27 @@ ModernBERT scored 494/594 at Page@1 with passage text alone. The section heading
 | Another manual | 19 | 11 | 0 | 5 | 35 |
 
 Ranks count distinct manual/page pairs. Heading comparisons use the indexed chunk heading and do not establish a PDF section boundary. The audit pairs each winner with the highest-scoring gold chunk, or an explicitly unscored example when gold was absent.
+
+### Whole-chunk neighbour expansion
+
+Replay of the saved ModernBERT section-heading scores on the same 25-chunk hybrid
+shortlist. The first three ranked chunks are anchors, even when pages repeat.
+Radius counts complete neighbours per side in document order. Shared IDs appear
+once. No generation model or text budget was used. The comparison takes the
+same number of chunks per question directly from the reranked list, retaining
+repeated pages. The two strategies can supply different amounts of text.
+
+| Radius | Mean chunks | Expanded gold page coverage | Same count in rank order |
+|---|---:|---:|---:|
+| 0 | 3.00 | 555/594 (93.43%) | 555/594 (93.43%) |
+| 1 | 8.04 | 559/594 (94.11%) | 580/594 (97.64%) |
+| 2 | 12.73 | 560/594 (94.28%) | 586/594 (98.65%) |
+| 3 | 17.24 | 560/594 (94.28%) | 587/594 (98.82%) |
+
+At radius one, rank order covered every page hit by expansion plus 21 more.
+None of the tested radii recovered any of the seven gold pages missing from
+the shortlist. Page labels cannot measure whether neighbouring text completes
+a procedure or clarifies the answer.
 
 ## Page-bounded Markdown · BGE-M3 · no embedding truncation
 
