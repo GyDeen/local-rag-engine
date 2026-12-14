@@ -12,7 +12,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 
 from rag_engine.exceptions import GenerationError
-from rag_engine.runtime.profile import BenchmarkSettings, Settings
+from rag_engine.runtime.config import BenchmarkSettings, Settings
 from rag_engine.serving.concurrency.retrieval import (
     ConcurrencyRetrievalConfig,
     RetrievalPool,

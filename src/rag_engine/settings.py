@@ -3,9 +3,9 @@ import os
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_PROFILE_PATH = PROJECT_ROOT / "configs/default.json"
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs/default.json"
 # Library callers and partial profiles share the checked-in baseline.
-_BASE = json.loads(DEFAULT_PROFILE_PATH.read_bytes())
+_BASE = json.loads(DEFAULT_CONFIG_PATH.read_bytes())
 _INDEX = _BASE["index"]
 DEFAULT_RETRIEVAL = _BASE["retrieval"]
 DEFAULT_DOCS_ROOT = PROJECT_ROOT / _INDEX["docs_root"]
@@ -37,7 +37,7 @@ DEFAULT_RETRIEVAL_CONCURRENCY = 1
 DEFAULT_RETRIEVAL_QUEUE_SIZE = 32
 
 DEFAULT_DATABASE_BACKEND = DEFAULT_RETRIEVAL["database_backend"]
-DEFAULT_DATABASE_PATH = PROJECT_ROOT / DEFAULT_RETRIEVAL["database_path"]
+DEFAULT_DATABASE_PATH = Path(DEFAULT_RETRIEVAL["database_path"])
 DEFAULT_COLLECTION_NAME = DEFAULT_RETRIEVAL["collection"]
 
 

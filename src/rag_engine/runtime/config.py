@@ -57,8 +57,19 @@ class IndexSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     docs_root: Path
     manifest: Path | None = None
+    metadata: Path | None = None
+    metadata_fields: Path | None = None
     max_chunk_tokens: PositiveInt | None = DEFAULT_MAX_CHUNK_TOKENS
     overlap_tokens: NonNegativeInt = DEFAULT_OVERLAP_TOKENS
+
+    @model_validator(mode="after")
+    def check_overlap(self) -> Self:
+        if (
+            self.max_chunk_tokens is not None
+            and self.overlap_tokens >= self.max_chunk_tokens
+        ):
+            raise ValueError("overlap_tokens must be smaller than max_chunk_tokens")
+        return self
 
 
 class RetrievalSettings(BaseModel):
@@ -170,16 +181,8 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def check_batch(self) -> Self:
-        if self.benchmark is None:
-            return self
-        if self.evaluation is not None:
+        if self.benchmark is not None and self.evaluation is not None:
             raise ValueError("Choose either benchmark or evaluation")
-        if self.retrieval.reranker == "llm":
-            raise ValueError("Benchmarks support none or cross_encoder reranking")
-        if self.retrieval.evidence_char_budget is not None and (
-            self.benchmark.generate or self.benchmark.pack_prompt
-        ):
-            raise ValueError("Choose either a character budget or a generation window")
         return self
 
     def build_service(self) -> "RagService":

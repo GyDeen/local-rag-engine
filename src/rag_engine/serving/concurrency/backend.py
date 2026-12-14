@@ -16,7 +16,7 @@ from rag_engine.engine.llm.llm_callers import (
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import GenerationError, ModelResponseError
 from rag_engine.runtime import RagService, RetrievalSettings
-from rag_engine.runtime.profile import GenerationSettings, Settings, load_config
+from rag_engine.runtime.config import GenerationSettings, Settings, load_config
 from rag_engine.serving.answers import answer_evidence_fits, answer_question
 from rag_engine.serving.backend import (
     BackendHealth,

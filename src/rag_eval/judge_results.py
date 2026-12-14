@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from rag_engine.logging_config import log_operation
-from rag_engine.runtime.profile import EvaluationSettings, JudgeSettings
+from rag_engine.runtime.config import EvaluationSettings, JudgeSettings
 from rag_eval.cases import reference_answers
 from rag_eval.cosine import evaluate_question_answer
 from rag_eval.llm_judge import evaluate_answer as judge_answer

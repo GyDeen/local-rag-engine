@@ -287,10 +287,13 @@ def retrieve_evidence(
     anchor_count = evidence_rank_limit or DEFAULT_EVIDENCE_ANCHORS
     anchors = [item.chunk for item in ranked[:anchor_count]]
 
-    if evidence_fits is None and evidence_char_budget is not None:
+    if evidence_char_budget is not None:
+        prompt_fits = evidence_fits
 
         def fits(items: list[Evidence]) -> bool:
-            return sum(len(item.text) for item in items) <= evidence_char_budget
+            if sum(len(item.text) for item in items) > evidence_char_budget:
+                return False
+            return prompt_fits is None or prompt_fits(items)
 
         evidence_fits = fits
 

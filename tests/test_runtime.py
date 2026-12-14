@@ -427,7 +427,7 @@ def test_package_import_does_not_import_model_or_database_libraries():
 
 
 def test_evaluation_config_preserves_question_batch_path_and_cutoff(tmp_path):
-    from rag_engine.runtime.profile import load_config
+    from rag_engine.runtime.config import load_config
 
     path = tmp_path / "config.json"
     path.write_text(
@@ -635,7 +635,7 @@ def test_profile_replays_retrieval_across_cli_app_and_evaluation(
     ],
 )
 def test_invalid_profile_fails_before_runtime_load(tmp_path, changes):
-    from rag_engine.runtime.profile import load_config
+    from rag_engine.runtime.config import load_config
 
     profile = json.loads(Path("configs/linuxcnc.json").read_text())
     profile["retrieval"].update(changes)
@@ -881,3 +881,65 @@ def test_benchmark_uses_shared_generation_window(tmp_path):
     assert settings.benchmark.generate
     assert settings.generation.context_length == 4096
     assert settings.generation.model == "local-model"
+
+
+def test_benchmark_restrictions_apply_only_to_batch_runs():
+    from rag_engine.cli import retrieve
+
+    flags = ["--config", "configs/linuxcnc.json", "--reranker", "llm"]
+    assert (
+        retrieve._parse_arguments(["Question?", *flags]).settings.retrieval.reranker
+        == "llm"
+    )
+    with pytest.raises(ValueError, match="Benchmarks support"):
+        retrieve.main(flags)
+
+
+def test_index_metadata_paths_follow_file_and_cli_precedence(tmp_path, monkeypatch):
+    from rag_engine.cli import index
+
+    path = tmp_path / "config.json"
+    data = {
+        "retrieval": {},
+        "index": {
+            "docs_root": "docs",
+            "metadata": "old.json",
+            "metadata_fields": "rules.json",
+        },
+    }
+    path.write_text(json.dumps(data))
+    monkeypatch.setenv("RAG_CONFIG", str(path))
+    settings = index._parse_arguments(["--metadata", "new.json"]).settings
+    assert settings.index.metadata == Path("new.json")
+    assert settings.index.metadata_fields == Path("rules.json")
+    assert json.loads(path.read_text()) == data
+
+
+def test_index_rejects_invalid_overlap_before_loading_models(capsys):
+    from rag_engine.cli import index
+
+    with pytest.raises(SystemExit):
+        index._parse_arguments(
+            [
+                "--config",
+                "configs/default.json",
+                "--max-chunk-tokens",
+                "100",
+                "--overlap-tokens",
+                "100",
+            ]
+        )
+    assert "overlap_tokens" in capsys.readouterr().err
+
+
+def test_sparse_file_uses_same_database_as_explicit_baseline(tmp_path, monkeypatch):
+    from rag_engine.runtime.config import load_config
+
+    baseline = Path("configs/default.json").resolve()
+    path = tmp_path / "sparse.json"
+    path.write_text('{"retrieval": {}}')
+    monkeypatch.chdir(tmp_path)
+    assert (
+        load_config(path).retrieval.database_path.resolve()
+        == load_config(baseline).retrieval.database_path.resolve()
+    )

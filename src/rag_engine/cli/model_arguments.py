@@ -5,7 +5,7 @@ import os
 from collections.abc import Iterable
 from pathlib import Path
 
-from rag_engine.runtime.profile import (
+from rag_engine.runtime.config import (
     BenchmarkSettings,
     GenerationSettings,
     IndexSettings,

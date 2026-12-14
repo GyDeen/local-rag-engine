@@ -233,7 +233,7 @@ def test_cross_encoder_blends_stage_one_scores_only_after_hybrid_search(
     model.preprocess.return_value = {"input_ids": Mock(shape=(3, 100))}
     model.predict.return_value = [0.5, 0.5, 0.5]
     monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
-    reranker = cross_encoder.CrossEncoderReranker()
+    reranker = cross_encoder.CrossEncoderReranker(dense_weight=0.15)
     rerank = reranker.rerank
     initial_scores = []
 
@@ -483,6 +483,7 @@ def test_retrieval_uses_search_only_backend(monkeypatch):
 
 
 def test_retrieval_cli_only_opens_database(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
     from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
 
     question = "How do I restart the worker?"
@@ -490,9 +491,11 @@ def test_retrieval_cli_only_opens_database(tmp_path, monkeypatch, capsys):
     database = Mock(spec=["search"])
     database.search.return_value = []
     opener = Mock(return_value=database)
-    strategy_factory = Mock(wraps=cli.create_rerank_strategy)
-    monkeypatch.setattr(cli, "open_database", opener)
-    monkeypatch.setattr(cli, "create_rerank_strategy", strategy_factory)
+    from rag_engine.runtime import resources
+
+    strategy_factory = Mock(wraps=resources.create_rerank_strategy)
+    monkeypatch.setattr(resources, "open_database", opener)
+    monkeypatch.setattr(resources, "create_rerank_strategy", strategy_factory)
     monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock())
     monkeypatch.setitem(
         sys.modules,
@@ -541,6 +544,12 @@ def test_index_cli_passes_build_configuration(tmp_path, monkeypatch, capsys):
     assert (
         index_cli.main(
             [
+                "--config",
+                "configs/default.json",
+                "--embedding-model",
+                "model/embedder",
+                "--cross-encoder-model",
+                "model/cross-encoder",
                 "--docs-root",
                 str(tmp_path),
                 "--collection",
@@ -574,7 +583,10 @@ def test_index_cli_skips_the_ce_tokenizer_when_ce_is_disabled(monkeypatch, reran
     monkeypatch.setitem(sys.modules, "transformers", None)
     monkeypatch.setenv("RAG_RERANKER", "cross_encoder")
 
-    assert index_cli.main(["--reranker", reranker]) == 0
+    assert (
+        index_cli.main(["--config", "configs/default.json", "--reranker", reranker])
+        == 0
+    )
 
     assert builder.call_args.kwargs["cross_encoder_model"] is None
 
@@ -582,17 +594,25 @@ def test_index_cli_skips_the_ce_tokenizer_when_ce_is_disabled(monkeypatch, reran
 def test_index_and_retrieve_resolve_the_same_models(monkeypatch):
     monkeypatch.delenv("RAG_RERANKER", raising=False)
     monkeypatch.delenv("RAG_CROSS_ENCODER_MODEL", raising=False)
-    defaults = index_cli._parse_arguments([])
+    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
+    defaults = index_cli._parse_arguments([]).settings.retrieval
     assert defaults.reranker == "cross_encoder"
     assert defaults.cross_encoder_model == DEFAULT_CROSS_ENCODER_MODEL
 
     monkeypatch.setenv("RAG_EMBEDDING_MODEL", "model/embedder")
     monkeypatch.setenv("RAG_CROSS_ENCODER_MODEL", "model/from-env")
-    flags = ["--cross-encoder-model", "model/from-cli"]
-    index_args = index_cli._parse_arguments(flags)
-    retrieve_args = cli._parse_arguments(["What next?", *flags])
+    flags = [
+        "--config",
+        "configs/linuxcnc.json",
+        "--cross-encoder-model",
+        "model/from-cli",
+    ]
+    index_args = index_cli._parse_arguments(flags).settings.retrieval
+    retrieve_args = cli._parse_arguments(["What next?", *flags]).settings.retrieval
     assert (
-        index_args.embedding_model == retrieve_args.embedding_model == "model/embedder"
+        index_args.embedding_model
+        == retrieve_args.embedding_model
+        == "sentence-transformers/all-MiniLM-L6-v2"
     )
     assert (
         index_args.cross_encoder_model
@@ -602,7 +622,12 @@ def test_index_and_retrieve_resolve_the_same_models(monkeypatch):
 
 
 def test_index_cli_lets_builder_resolve_default_model_budget():
-    assert index_cli._parse_arguments([]).max_chunk_tokens is None
+    assert (
+        index_cli._parse_arguments(
+            ["--config", "configs/linuxcnc.json"]
+        ).settings.index.max_chunk_tokens
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -610,7 +635,7 @@ def test_index_cli_lets_builder_resolve_default_model_budget():
 )
 def test_index_cli_rejects_character_sizing_flags(old_flag):
     with pytest.raises(SystemExit) as error:
-        index_cli._parse_arguments([old_flag, "10"])
+        index_cli._parse_arguments(["--config", "configs/default.json", old_flag, "10"])
     assert error.value.code == 2
 
 

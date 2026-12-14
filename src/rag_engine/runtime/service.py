@@ -6,7 +6,7 @@ from rag_engine.engine.retrieve.locality import EvidenceFits
 from rag_engine.engine.retrieve.pipeline import RetrievalResult, retrieve_evidence
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 
-from .profile import RESOURCE_FIELDS, RetrievalSettings
+from .config import RESOURCE_FIELDS, RetrievalSettings
 from .resources import RagRuntime
 
 

@@ -1,4 +1,4 @@
-from .profile import RetrievalSettings
+from .config import RetrievalSettings
 from .resources import RagRuntime
 from .service import RagService
 
