@@ -232,3 +232,23 @@ def test_radius_counts_chunks_per_direction_and_zero_skips_lookup():
     assert ids(0) == ["3"]
     lookup.assert_not_called()
     assert ids(2) == ["3", "2", "4", "1", "5"]
+
+
+def test_prompt_and_character_limits_both_apply():
+    from unittest.mock import Mock
+
+    from rag_engine.engine.retrieve.pipeline import retrieve_evidence
+
+    db = Mock(spec=["search"])
+    db.search.return_value = [chunk(0, "abcdefghij", 0)]
+    for budget, prompt_limit in [(4, 7), (7, 4)]:
+        result = retrieve_evidence(
+            query_text="What?",
+            embedder=Mock(),
+            database=db,
+            reranker="none",
+            evidence_char_budget=budget,
+            evidence_fits=lambda items: sum(len(item.text) for item in items)
+            <= prompt_limit,
+        )
+        assert [item.text for item in result.evidence] == ["abcd"]

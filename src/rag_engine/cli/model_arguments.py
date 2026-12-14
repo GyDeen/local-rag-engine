@@ -12,7 +12,7 @@ from rag_engine.runtime.config import (
     RetrievalSettings,
     load_config,
 )
-from rag_engine.settings import RERANKERS
+from rag_engine.settings import RERANK_METADATA_MODES, RERANKERS
 
 
 def add_config_argument(parser: argparse.ArgumentParser) -> None:
@@ -40,7 +40,9 @@ def add_retrieval_arguments(parser: argparse.ArgumentParser) -> None:
         "--dense-weight", type=float, help="Stage 1 score weight in hybrid reranking."
     )
     parser.add_argument(
-        "--rerank-metadata", choices=("none", "section", "manual", "both")
+        "--rerank-metadata",
+        choices=RERANK_METADATA_MODES,
+        help="Cross-encoder scoring prefix. Manual uses the stored document title.",
     )
     parser.add_argument(
         "--hybrid-search",

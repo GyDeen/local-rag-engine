@@ -935,7 +935,7 @@ def test_max_candidates_must_cover_the_supplement_limit(tmp_path):
 
 
 def test_metadata_scoring_uses_only_distinct_source_labels():
-    from rag_engine.engine.rerank.cross_encoder.strategy import scoring_passage
+    from rag_engine.engine.rerank.metadata import scoring_passage
 
     candidate = build_rerank_candidates(
         [chunk("c", text="## Setup\nHold the switch.")]
@@ -943,13 +943,17 @@ def test_metadata_scoring_uses_only_distinct_source_labels():
     candidate.chunk.metadata["document_title"] = "Makita_XFD12"
     candidate.chunk.section = "Makita XFD12 > Page-0004 > Controls > Setup"
 
-    assert scoring_passage(candidate, "none") == candidate.chunk.text
+    assert scoring_passage(candidate.chunk, "none") == candidate.chunk.text
     assert (
-        scoring_passage(candidate, "manual") == "Makita XFD12\n" + candidate.chunk.text
+        scoring_passage(candidate.chunk, "manual")
+        == "Makita XFD12\n" + candidate.chunk.text
     )
-    assert scoring_passage(candidate, "section") == "Controls\n" + candidate.chunk.text
     assert (
-        scoring_passage(candidate, "both")
+        scoring_passage(candidate.chunk, "section")
+        == "Controls\n" + candidate.chunk.text
+    )
+    assert (
+        scoring_passage(candidate.chunk, "both")
         == "Makita XFD12 > Controls\n" + candidate.chunk.text
     )
     assert candidate.chunk.text == "## Setup\nHold the switch."
@@ -969,7 +973,6 @@ def test_reranker_drops_only_prefixes_that_overflow(monkeypatch):
     model.preprocess.side_effect = preprocess
     model.predict.return_value = [0.6, 0.3]
     monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
-    monkeypatch.setenv("RAG_RERANK_METADATA", "section")
     candidates = build_rerank_candidates(
         [chunk("a", text="Fits"), chunk("b", text="Longer source text")]
     )
@@ -992,6 +995,42 @@ def test_invalid_rerank_metadata_fails_before_loading_weights(monkeypatch):
 
     load = Mock()
     monkeypatch.setattr(cross_encoder, "CrossEncoder", load)
-    with pytest.raises(ValueError, match="RAG_RERANK_METADATA"):
+    with pytest.raises(ValueError, match="rerank_metadata"):
         cross_encoder.CrossEncoderReranker(metadata_mode="unknown")
     load.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "metadata,heading,title",
+    [
+        ({"document_title": "  XFD12 Guide  "}, "# Drill", "XFD12 Guide"),
+        ({}, "# Drill", "Drill"),
+        ({"source_document": "manuals/XFD12.pdf"}, "", "XFD12"),
+        ({}, "", "Drill"),
+    ],
+)
+def test_index_resolves_titles_before_scoring(tmp_path, metadata, heading, title):
+    from rag_engine.engine.rerank.metadata import scoring_passage
+    from rag_engine.engine.vector_store.data_chunking import chunk_markdown_file
+
+    path = tmp_path / "drill.pdf.md"
+    path.write_text(f"{heading}\n## Setup\nHold the switch.")
+    item = chunk_markdown_file(
+        path, tmp_path, token_counter=len, document_metadata=metadata
+    )[-1]
+    original = asdict(item)
+    assert item.metadata["document_title"] == title
+    assert scoring_passage(item, "manual") == title + "\n" + item.text
+    assert asdict(item) == original
+
+
+def test_scoring_excludes_paths_filters_and_duplicate_headings():
+    from rag_engine.engine.rerank.metadata import scoring_passage
+
+    item = chunk("c", text="  ## Setup ##\nHold the switch.")
+    item.metadata.update(
+        source_document="private/file.pdf", product="unused", source_pages=[10]
+    )
+    item.section = "Page 10 of 15 > Settings > settings > Setup"
+    assert scoring_passage(item, "manual") == item.text
+    assert scoring_passage(item, "both") == "Settings\n" + item.text

@@ -1,6 +1,6 @@
 import json
-import os
 from pathlib import Path
+from typing import Literal, get_args
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs/default.json"
@@ -16,13 +16,11 @@ DEFAULT_RERANKER = DEFAULT_RETRIEVAL["reranker"]
 DEFAULT_CROSS_ENCODER_MODEL = DEFAULT_RETRIEVAL["cross_encoder_model"]
 DEFAULT_DENSE_WEIGHT = DEFAULT_RETRIEVAL["dense_weight"]
 DEFAULT_RERANK_LIMIT = DEFAULT_RETRIEVAL["rerank_limit"]
-DEFAULT_RERANK_METADATA = DEFAULT_RETRIEVAL["rerank_metadata"]
+RerankMetadata = Literal["none", "section", "manual", "both"]
+RERANK_METADATA_MODES = get_args(RerankMetadata)
+DEFAULT_RERANK_METADATA: RerankMetadata = DEFAULT_RETRIEVAL["rerank_metadata"]
 DEFAULT_CHUNK_LIMIT = DEFAULT_RETRIEVAL["chunk_limit"]
 DEFAULT_HYBRID_SEARCH = DEFAULT_RETRIEVAL["hybrid_search"]
-
-
-def rerank_metadata_mode() -> str:
-    return os.getenv("RAG_RERANK_METADATA") or DEFAULT_RERANK_METADATA
 
 
 # Generation defaults; environment variables can override deployment settings.

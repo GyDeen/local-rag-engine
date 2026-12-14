@@ -7,7 +7,9 @@ from rag_engine.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_DENSE_WEIGHT,
     DEFAULT_FILE_LIMIT,
+    DEFAULT_RERANK_METADATA,
     RERANKERS,
+    RerankMetadata,
 )
 
 if TYPE_CHECKING:
@@ -19,6 +21,7 @@ def create_rerank_strategy(
     *,
     cross_encoder_model: str = DEFAULT_CROSS_ENCODER_MODEL,
     dense_weight: float = DEFAULT_DENSE_WEIGHT,
+    rerank_metadata: RerankMetadata = DEFAULT_RERANK_METADATA,
     llm_caller: LLMCaller | None = None,
     file_limit: int = DEFAULT_FILE_LIMIT,
 ) -> RerankStrategy | None:
@@ -39,5 +42,9 @@ def create_rerank_strategy(
     if reranker == "cross_encoder":
         from rag_engine.engine.rerank.cross_encoder import CrossEncoderReranker
 
-        return CrossEncoderReranker(cross_encoder_model, dense_weight=dense_weight)
+        return CrossEncoderReranker(
+            cross_encoder_model,
+            dense_weight=dense_weight,
+            metadata_mode=rerank_metadata,
+        )
     raise ValueError(f"No strategy factory configured for {reranker!r}")

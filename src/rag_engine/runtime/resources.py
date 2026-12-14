@@ -17,9 +17,10 @@ from rag_engine.settings import (
     DEFAULT_DENSE_WEIGHT,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_FILE_LIMIT,
+    DEFAULT_RERANK_METADATA,
     DEFAULT_RERANKER,
     RERANKERS,
-    rerank_metadata_mode,
+    RerankMetadata,
 )
 
 if TYPE_CHECKING:
@@ -64,7 +65,7 @@ class RagRuntime:
         reranker: str = DEFAULT_RERANKER,
         cross_encoder_model: str = DEFAULT_CROSS_ENCODER_MODEL,
         dense_weight: float = DEFAULT_DENSE_WEIGHT,
-        rerank_metadata: str | None = None,
+        rerank_metadata: RerankMetadata = DEFAULT_RERANK_METADATA,
         llm_caller: LLMCaller | None = None,
         file_limit: int | None = DEFAULT_FILE_LIMIT,
         database_backend: str = DEFAULT_DATABASE_BACKEND,
@@ -90,9 +91,7 @@ class RagRuntime:
             reranker,
             cross_encoder_model=cross_encoder_model,
             dense_weight=dense_weight,
-            rerank_metadata=(
-                rerank_metadata_mode() if rerank_metadata is None else rerank_metadata
-            ),
+            rerank_metadata=rerank_metadata,
             llm_caller=llm_caller,
             file_limit=file_limit or DEFAULT_FILE_LIMIT,
         )

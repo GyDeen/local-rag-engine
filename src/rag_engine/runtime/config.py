@@ -31,6 +31,7 @@ from rag_engine.settings import (
     DEFAULT_RERANKER,
     DEFAULT_RETRIEVAL,
     PROJECT_ROOT,
+    RerankMetadata,
 )
 
 from .resources import RagRuntime
@@ -80,9 +81,7 @@ class RetrievalSettings(BaseModel):
     embedding_model: str = Field(default=DEFAULT_EMBEDDING_MODEL, min_length=1)
     reranker: Literal["none", "cross_encoder", "llm"] = DEFAULT_RERANKER
     cross_encoder_model: str = Field(default=DEFAULT_CROSS_ENCODER_MODEL, min_length=1)
-    rerank_metadata: Literal["none", "section", "manual", "both"] = (
-        DEFAULT_RERANK_METADATA
-    )
+    rerank_metadata: RerankMetadata = DEFAULT_RERANK_METADATA
     dense_weight: float = Field(default=DEFAULT_DENSE_WEIGHT, ge=0, le=1)
     file_limit: PositiveInt = DEFAULT_FILE_LIMIT
 

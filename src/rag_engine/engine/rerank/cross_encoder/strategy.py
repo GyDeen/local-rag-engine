@@ -1,62 +1,21 @@
-import re
 from collections.abc import Sequence
-from pathlib import Path
 
 from sentence_transformers import CrossEncoder
 from torch.nn import Sigmoid
 
 from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.engine.rerank.candidate import RerankCandidate
+from rag_engine.engine.rerank.metadata import scoring_passage
 from rag_engine.exceptions import RerankingError
 from rag_engine.logging_config import log_operation
 from rag_engine.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_DENSE_WEIGHT,
-    rerank_metadata_mode,
+    DEFAULT_RERANK_METADATA,
+    RERANK_METADATA_MODES,
+    RerankMetadata,
     validate_dense_weight,
 )
-
-METADATA_MODES = ("none", "section", "manual", "both")
-
-
-def _clean_label(value: str) -> str:
-    return " ".join(value.replace("_", " ").split())
-
-
-def scoring_passage(candidate: RerankCandidate, mode: str) -> str:
-    """Render source metadata for scoring while keeping citation text verbatim."""
-    if mode not in METADATA_MODES:
-        raise ValueError(f"Unknown cross-encoder metadata mode {mode!r}")
-    if mode == "none":
-        return candidate.chunk.text
-    chunk = candidate.chunk
-    title = chunk.metadata.get("document_title")
-    if not isinstance(title, str) or not title.strip():
-        source = chunk.metadata.get("source_document")
-        title = Path(source).stem if isinstance(source, str) else ""
-    title = _clean_label(title)
-    labels = []
-    if mode in ("manual", "both") and title:
-        labels.append(title)
-    if mode in ("section", "both"):
-        labels.extend(
-            label
-            for part in chunk.section.split(" > ")
-            if (label := _clean_label(part)) and label.casefold() != title.casefold()
-        )
-    seen = {
-        _clean_label(line.lstrip("# ")).casefold()
-        for line in chunk.text.splitlines()
-        if line.strip()
-    }
-    prefix = []
-    for label in labels:
-        key = label.casefold()
-        if key in seen or re.fullmatch(r"page[ -]*\d+(?: of \d+)?", key):
-            continue
-        seen.add(key)
-        prefix.append(label)
-    return " > ".join(prefix) + "\n" + chunk.text if prefix else chunk.text
 
 
 class CrossEncoderReranker(RerankStrategy):
@@ -67,15 +26,13 @@ class CrossEncoderReranker(RerankStrategy):
         model_name: str = DEFAULT_CROSS_ENCODER_MODEL,
         *,
         dense_weight: float = DEFAULT_DENSE_WEIGHT,
-        metadata_mode: str | None = None,
+        metadata_mode: RerankMetadata = DEFAULT_RERANK_METADATA,
     ):
         validate_dense_weight(dense_weight)
         self.dense_weight = dense_weight
-        self.metadata_mode = (
-            rerank_metadata_mode() if metadata_mode is None else metadata_mode
-        )
-        if self.metadata_mode not in METADATA_MODES:
-            raise ValueError(f"RAG_RERANK_METADATA must be one of {METADATA_MODES}")
+        self.metadata_mode = metadata_mode
+        if self.metadata_mode not in RERANK_METADATA_MODES:
+            raise ValueError(f"rerank_metadata must be one of {RERANK_METADATA_MODES}")
         self.model = CrossEncoder(model_name)
 
     def _predict_with_retrieval_scores(
@@ -112,7 +69,7 @@ class CrossEncoderReranker(RerankStrategy):
             return []
 
         pairs = [
-            (query, scoring_passage(candidate, self.metadata_mode))
+            (query, scoring_passage(candidate.chunk, self.metadata_mode))
             for candidate in candidates
         ]
         processing_kwargs = {
