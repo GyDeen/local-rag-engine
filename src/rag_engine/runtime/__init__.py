@@ -1,4 +1,5 @@
+from .profile import RetrievalSettings
 from .resources import RagRuntime
-from .service import RagService, RetrievalOptions
+from .service import RagService
 
-__all__ = ["RagRuntime", "RagService", "RetrievalOptions"]
+__all__ = ["RagRuntime", "RagService", "RetrievalSettings"]

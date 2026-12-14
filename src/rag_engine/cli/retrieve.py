@@ -4,98 +4,100 @@ from pathlib import Path
 
 from rag_engine.cli.errors import run_cli
 from rag_engine.cli.model_arguments import (
+    add_config_argument,
     add_model_arguments,
     add_retrieval_arguments,
+    resolve_arguments,
 )
-from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, OLLAMA_MODEL
-from rag_engine.engine.rerank.factory import create_rerank_strategy
-from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
-from rag_engine.engine.rerank.llm_reranker.pipeline import MAX_SEARCH_ROUNDS
-from rag_engine.engine.retrieve.pipeline import retrieve_evidence
 from rag_engine.engine.vector_store.backends import (
     available_database_backends,
-    open_database,
 )
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.logging_config import configure_logging
 from rag_engine.settings import (
-    DEFAULT_COLLECTION_NAME,
-    DEFAULT_DATABASE_BACKEND,
-    DEFAULT_DATABASE_PATH,
     DEFAULT_FILE_LIMIT,
 )
 
 
 def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Retrieve and rerank documentation chunks for a question.",
+        allow_abbrev=False,
+        description="Retrieve one question or evaluate a dataset with --config.",
     )
-    parser.add_argument("question", help="Question to submit to document retrieval.")
+    parser.add_argument(
+        "question", nargs="?", help="Question to submit to document retrieval."
+    )
+    add_config_argument(parser)
+    parser.add_argument(
+        "--output", type=Path, help="Single-question or benchmark report destination"
+    )
+    batch = parser.add_argument_group("Benchmark overrides")
+    batch.add_argument("--cases", type=Path)
+    batch.add_argument("--k", type=int)
+    batch.add_argument("--seed", type=int)
+    batch.add_argument(
+        "--case-limit",
+        "--limit",
+        dest="limit",
+        type=int,
+        help="Maximum benchmark questions",
+    )
+    batch.add_argument("--metrics", nargs="+")
+    batch.add_argument("--retrieval-workers", type=int)
+    batch.add_argument("--concurrent-requests", type=int)
     index = parser.add_argument_group("Stored index")
     backends = available_database_backends()
     if len(backends) > 1:
-        index.add_argument(
-            "--database-backend", choices=backends, default=DEFAULT_DATABASE_BACKEND
-        )
+        index.add_argument("--database-backend", choices=backends, default=None)
     else:
-        parser.set_defaults(
-            database_backend=backends[0] if backends else DEFAULT_DATABASE_BACKEND
-        )
+        parser.set_defaults(database_backend=None)
     index.add_argument(
         "--database-path",
         type=Path,
-        default=DEFAULT_DATABASE_PATH,
-        help="Directory containing the database (default %(default)s).",
+        help="Directory containing the database.",
     )
     index.add_argument(
         "--collection",
-        default=DEFAULT_COLLECTION_NAME,
-        help="Named index within that database (default %(default)s).",
+        help="Named index within that database.",
     )
     add_model_arguments(parser)
     add_retrieval_arguments(parser)
     llm = parser.add_argument_group("LLM reranking only")
-    llm.add_argument("--model", default=OLLAMA_MODEL)
-    llm.add_argument("--host", default=OLLAMA_HOST)
-    llm.add_argument(
-        "--max-rounds",
-        type=int,
-        default=MAX_SEARCH_ROUNDS,
-        help="Maximum supplementary search rounds.",
-    )
+    llm.add_argument("--model")
+    llm.add_argument("--host")
     llm.add_argument(
         "--llm-file-limit",
         type=int,
         help=f"Maximum sources the LLM judge may select (default {DEFAULT_FILE_LIMIT}).",
     )
-    parser.add_argument(
-        "--chunk-limit",
-        type=int,
-        default=50,
-        help="Number of highest-matching chunks to consider (default: 50).",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=Path("output/retrieval_results.json"),
-        help="JSON output path used for retrieval evaluation.",
-    )
-    parser.add_argument(
-        "--evidence-rank-limit",
-        type=int,
-        default=None,
-        help="Expand from the first N ranked chunks (default 3).",
-    )
-    parser.add_argument(
-        "--expansion-radius",
-        type=int,
-        help="Neighbours per side of each anchor (default 1, 0 for anchors only).",
-    )
     args = parser.parse_args(argv)
-    if args.llm_file_limit is not None and args.reranker != "llm":
-        parser.error("--llm-file-limit requires --reranker llm")
-    if args.reranker == "llm" and args.llm_file_limit is None:
-        args.llm_file_limit = DEFAULT_FILE_LIMIT
+    if args.question is None:
+        if any(
+            x is not None
+            for x in (args.model, args.host, args.llm_file_limit, args.max_rounds)
+        ):
+            parser.error("LLM reranking flags require a single question")
+        return resolve_arguments(parser, args)
+    if any(
+        value is not None
+        for value in (
+            args.cases,
+            args.k,
+            args.seed,
+            args.limit,
+            args.metrics,
+            args.retrieval_workers,
+            args.concurrent_requests,
+        )
+    ):
+        parser.error("Benchmark flags cannot accompany a single question")
+    llm_options = any(
+        x is not None
+        for x in (args.model, args.host, args.llm_file_limit, args.max_rounds)
+    )
+    resolve_arguments(parser, args)
+    if llm_options and args.settings.retrieval.reranker != "llm":
+        parser.error("LLM reranking flags require --reranker llm")
     return args
 
 
@@ -119,43 +121,12 @@ def main(argv: list[str] | None = None) -> int:
 
     configure_logging()
     arguments = _parse_arguments(argv)
-    database = open_database(
-        backend=arguments.database_backend,
-        database_path=arguments.database_path,
-        collection_name=arguments.collection,
-    )
-    from sentence_transformers import SentenceTransformer
+    if arguments.question is None:
+        from rag_engine.cli.batch import retrieve_batch
 
-    embedder = SentenceTransformer(arguments.embedding_model)
-
-    llm_options = {}
-    if arguments.reranker == "llm":
-        llm_options = {
-            "llm_caller": make_ollama_reranker(
-                model=arguments.model, host=arguments.host
-            ),
-            "file_limit": arguments.llm_file_limit,
-        }
-
-    rerank_strategy = create_rerank_strategy(
-        arguments.reranker,
-        cross_encoder_model=arguments.cross_encoder_model,
-        dense_weight=arguments.dense_weight,
-        **llm_options,
-    )
-    retrieval = retrieve_evidence(
-        query_text=arguments.question,
-        embedder=embedder,
-        database=database,
-        reranker=arguments.reranker,
-        chunk_limit=arguments.chunk_limit,
-        evidence_rank_limit=arguments.evidence_rank_limit,
-        expansion_radius=arguments.expansion_radius,
-        file_limit=arguments.llm_file_limit,
-        rerank_strategy=rerank_strategy,
-        hybrid_search=arguments.hybrid_search,
-        max_rounds=arguments.max_rounds,
-    )
+        return retrieve_batch(arguments)
+    service = arguments.settings.build_service()
+    retrieval = service.retrieve_question(arguments.question)
     output = {
         "question": arguments.question,
         "results": [
@@ -163,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             for candidate in retrieval.evidence
         ],
     }
+    arguments.output = arguments.output or Path("output/retrieval_results.json")
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
     arguments.output.write_text(
         f"{json.dumps(output, indent=2)}\n",

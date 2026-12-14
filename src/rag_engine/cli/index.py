@@ -7,18 +7,16 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from rag_engine.cli.errors import run_cli
-from rag_engine.cli.model_arguments import add_model_arguments
+from rag_engine.cli.model_arguments import (
+    add_config_argument,
+    add_model_arguments,
+    resolve_arguments,
+)
 from rag_engine.engine.vector_store.create_database import create_database
-from rag_engine.engine.vector_store.data_chunking import DEFAULT_MAX_CHUNK_TOKENS
 from rag_engine.engine.vector_store.database_metadata_model import MetadataKey
 from rag_engine.engine.vector_store.metadata_extraction import MetadataFieldRule
 from rag_engine.logging_config import configure_logging
-from rag_engine.settings import (
-    DEFAULT_COLLECTION_NAME,
-    DEFAULT_DATABASE_BACKEND,
-    DEFAULT_DATABASE_PATH,
-    DEFAULT_DOCS_ROOT,
-)
+from rag_engine.settings import DEFAULT_MAX_CHUNK_TOKENS
 
 
 def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -26,10 +24,11 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         description="Build a new documentation index once. Existing collections are rejected.",
         allow_abbrev=False,
     )
-    parser.add_argument("--docs-root", type=Path, default=DEFAULT_DOCS_ROOT)
-    parser.add_argument("--database-backend", default=DEFAULT_DATABASE_BACKEND)
-    parser.add_argument("--database-path", type=Path, default=DEFAULT_DATABASE_PATH)
-    parser.add_argument("--collection", default=DEFAULT_COLLECTION_NAME)
+    add_config_argument(parser)
+    parser.add_argument("--docs-root", type=Path)
+    parser.add_argument("--database-backend")
+    parser.add_argument("--database-path", type=Path)
+    parser.add_argument("--collection")
     add_model_arguments(parser)
     parser.add_argument(
         "--manifest", type=Path, help="Original-source provenance manifest"
@@ -45,7 +44,6 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--overlap-tokens",
         type=int,
-        default=0,
         help="Maximum input tokens repeated when splitting oversized blocks.",
     )
     parser.add_argument(
@@ -58,7 +56,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="JSON rules for extracting document metadata from labelled lines.",
     )
-    return parser.parse_args(argv)
+    return resolve_arguments(parser, parser.parse_args(argv), indexing=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -84,24 +82,26 @@ def main(argv: list[str] | None = None) -> int:
 
     from sentence_transformers import SentenceTransformer
 
+    retrieval = arguments.settings.retrieval
+    index = arguments.settings.index
     count = create_database(
-        embedder=SentenceTransformer(arguments.embedding_model),
-        docs_root=arguments.docs_root,
-        max_chunk_tokens=arguments.max_chunk_tokens,
-        overlap_tokens=arguments.overlap_tokens,
+        embedder=SentenceTransformer(retrieval.embedding_model),
+        docs_root=index.docs_root,
+        max_chunk_tokens=index.max_chunk_tokens,
+        overlap_tokens=index.overlap_tokens,
         cross_encoder_model=(
-            arguments.cross_encoder_model
-            if arguments.reranker == "cross_encoder"
+            retrieval.cross_encoder_model
+            if retrieval.reranker == "cross_encoder"
             else None
         ),
-        manifest_path=arguments.manifest,
+        manifest_path=index.manifest,
         metadata_by_document=metadata,
         metadata_fields=metadata_fields,
-        backend=arguments.database_backend,
-        database_path=arguments.database_path,
-        collection_name=arguments.collection,
+        backend=retrieval.database_backend,
+        database_path=retrieval.database_path,
+        collection_name=retrieval.collection,
     )
-    print(json.dumps({"collection": arguments.collection, "indexed_chunks": count}))
+    print(json.dumps({"collection": retrieval.collection, "indexed_chunks": count}))
     return 0
 
 
