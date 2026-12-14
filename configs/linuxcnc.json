@@ -1,0 +1,18 @@
+{
+  "index": {
+    "max_chunk_tokens": null,
+    "docs_root": "data/processed/general-ingestion/linuxcnc/documents"
+  },
+  "retrieval": {
+    "database_path": "data/processed/general-ingestion/linuxcnc/index-profile",
+    "collection": "benchmark",
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+    "reranker": "none"
+  },
+  "benchmark": {
+    "dataset": "linuxcnc",
+    "cases": "data/raw/benchmarks/linuxcnc/cases.jsonl",
+    "output": "output/linuxcnc/retrieval/profile.json",
+    "k": 5
+  }
+}

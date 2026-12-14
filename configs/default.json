@@ -1,0 +1,35 @@
+{
+  "index": {
+    "docs_root": "examples/docs",
+    "max_chunk_tokens": 512,
+    "overlap_tokens": 0
+  },
+  "retrieval": {
+    "database_backend": "chroma",
+    "database_path": "data/vector_db",
+    "collection": "docs_bge_m3_c1000_o100",
+    "embedding_model": "BAAI/bge-m3",
+    "reranker": "cross_encoder",
+    "cross_encoder_model": "Alibaba-NLP/gte-reranker-modernbert-base",
+    "rerank_metadata": "section",
+    "dense_weight": 0.0,
+    "file_limit": 3,
+    "hybrid_search": true,
+    "chunk_limit": 50,
+    "rerank_limit": 25,
+    "evidence_rank_limit": 3,
+    "expansion_radius": null,
+    "evidence_char_budget": null,
+    "max_rounds": 2,
+    "llm_chunk_limit": null,
+    "llm_pool_char_budget": 24000,
+    "llm_pool_chunk_chars": 4000,
+    "llm_supplement_limit": 5,
+    "llm_max_candidates": 100
+  },
+  "generation": {
+    "model": "qwen3:4b",
+    "host": "http://localhost:11434",
+    "context_length": 16384
+  }
+}
