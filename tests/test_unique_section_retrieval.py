@@ -78,6 +78,8 @@ def test_cli_configures_chunk_and_expansion_limits():
     args = cli._parse_arguments(
         [
             "Worker?",
+            "--config",
+            "configs/default.json",
             "--chunk-limit",
             "8",
             "--evidence-rank-limit",
@@ -99,17 +101,26 @@ def test_cli_configures_chunk_and_expansion_limits():
 )
 def test_retrieval_rejects_obsolete_or_inapplicable_limits(flag):
     with pytest.raises(SystemExit):
-        cli._parse_arguments(["Worker?", flag, "2"])
+        cli._parse_arguments(["Worker?", "--config", "configs/default.json", flag, "2"])
 
 
 def test_llm_reranking_accepts_its_own_source_limit():
     args = cli._parse_arguments(
-        ["Worker?", "--reranker", "llm", "--llm-file-limit", "2"]
+        [
+            "Worker?",
+            "--config",
+            "configs/default.json",
+            "--reranker",
+            "llm",
+            "--llm-file-limit",
+            "2",
+        ]
     )
     assert args.llm_file_limit == 2
 
 
 def test_backend_option_requires_a_choice_of_backends(monkeypatch):
+    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
     monkeypatch.setattr(cli, "available_database_backends", lambda: ("chroma",))
     with pytest.raises(SystemExit):
         cli._parse_arguments(["Worker?", "--database-backend", "other"])
@@ -133,20 +144,32 @@ def test_ranked_anchors_have_no_implicit_source_cap(count):
     assert [item.chunk for item in result.evidence] == db.search.return_value
 
 
-def test_cli_dense_weight_overrides_environment(monkeypatch):
+def test_cli_dense_weight_uses_profile_then_override(monkeypatch):
+    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
     question = "How do I reset the worker?"
     monkeypatch.delenv("RAG_DENSE_WEIGHT", raising=False)
-    assert cli._parse_arguments([question]).dense_weight == 0.15
+    assert cli._parse_arguments([question]).settings.retrieval.dense_weight == 0.0
 
     monkeypatch.setenv("RAG_DENSE_WEIGHT", "0.3")
-    assert cli._parse_arguments([question]).dense_weight == 0.3
-    assert cli._parse_arguments([question, "--dense-weight", "0"]).dense_weight == 0
+    assert cli._parse_arguments([question]).settings.retrieval.dense_weight == 0.0
+    assert (
+        cli._parse_arguments(
+            [question, "--dense-weight", "0.2"]
+        ).settings.retrieval.dense_weight
+        == 0.2
+    )
 
     with pytest.raises(SystemExit):
         cli._parse_arguments([question, "--dense-weight", "invalid"])
 
 
-def test_cli_can_disable_hybrid_search():
+def test_cli_can_disable_hybrid_search(monkeypatch):
+    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
     question = "How do I reset the worker?"
-    assert cli._parse_arguments([question]).hybrid_search is True
-    assert cli._parse_arguments([question, "--no-hybrid-search"]).hybrid_search is False
+    assert cli._parse_arguments([question]).settings.retrieval.hybrid_search is True
+    assert (
+        cli._parse_arguments(
+            [question, "--no-hybrid-search"]
+        ).settings.retrieval.hybrid_search
+        is False
+    )

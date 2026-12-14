@@ -34,10 +34,15 @@ from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import RetrievalError
 from rag_engine.logging_config import log_operation
 from rag_engine.settings import (
+    DEFAULT_CHUNK_LIMIT,
     DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_EVIDENCE_ANCHORS,
     DEFAULT_FILE_LIMIT,
+    DEFAULT_HYBRID_SEARCH,
+    DEFAULT_RERANK_LIMIT,
+    DEFAULT_RERANKER,
     validate_evidence_rank_limit,
+    validate_rerank_limit,
 )
 
 
@@ -87,9 +92,9 @@ def retrieve_candidate_chunks(
     query_text: str | PreparedQuery,
     embedder: "SentenceTransformer",
     database: ChunkSearch,
-    chunk_limit: int = 50,
+    chunk_limit: int = DEFAULT_CHUNK_LIMIT,
     *,
-    hybrid_search: bool = True,
+    hybrid_search: bool = DEFAULT_HYBRID_SEARCH,
 ) -> list[RerankCandidate]:
     """Return candidates in retrieval order with their Stage 1 scores."""
     if chunk_limit < 1:
@@ -119,7 +124,7 @@ def search_candidate_chunks(
     chunk_limit: int,
     filters: SearchFilters | None = None,
     *,
-    hybrid_search: bool = True,
+    hybrid_search: bool = DEFAULT_HYBRID_SEARCH,
 ) -> list[RerankCandidate]:
     """Search ordinary document text with an explicit query and optional filters."""
     if not query.strip() or chunk_limit < 1:
@@ -142,12 +147,13 @@ def retrieve_evidence(
     query_text: str,
     embedder: "SentenceTransformer",
     database: ChunkSearch,
-    reranker: str = "cross_encoder",
-    chunk_limit: int = 50,
+    reranker: str = DEFAULT_RERANKER,
+    chunk_limit: int = DEFAULT_CHUNK_LIMIT,
+    rerank_limit: int = DEFAULT_RERANK_LIMIT,
     llm_chunk_limit: int | None = None,
     file_limit: int | None = None,
     cross_encoder_model: str = DEFAULT_CROSS_ENCODER_MODEL,
-    hybrid_search: bool = True,
+    hybrid_search: bool = DEFAULT_HYBRID_SEARCH,
     rerank_strategy: RerankStrategy | None = None,
     llm_caller: LLMCaller | None = None,
     max_rounds: int = MAX_SEARCH_ROUNDS,
@@ -187,16 +193,14 @@ def retrieve_evidence(
     widen. They apply only to that strategy.
 
     ``llm_chunk_limit`` optionally gives the LLM reranker its own initial
-    candidate count. The two strategies want different values: the cross-encoder
-    scores a longer shortlist for almost nothing and benefits from the room,
-    while the LLM judge must read every candidate it is asked to rank, and its
-    pool is capped by characters before the count matters. When it is None the
-    LLM reranker uses ``chunk_limit`` like every other strategy.
+    candidate count. Otherwise Stage 1 uses ``chunk_limit`` per channel.
+    Only the cross-encoder path caps the resulting shortlist at ``rerank_limit``.
 
     The factory selects a strategy for the requested mode. If callers inject a
     strategy, it must implement the interface for that mode.
     """
     validate_evidence_rank_limit(evidence_rank_limit)
+    validate_rerank_limit(rerank_limit)
     if evidence_char_budget is not None and evidence_char_budget < 1:
         raise ValueError("evidence_char_budget must be positive")
     if file_limit is None and reranker == "llm":
@@ -262,10 +266,10 @@ def retrieve_evidence(
         stop_reason = exploration.stop_reason
         trace = exploration.trace
     else:
-        pool = candidates
         if reranker == "none":
-            ranked = pool
+            ranked = candidates
         else:
+            pool = candidates[:rerank_limit]
             from rag_engine.engine.rerank.cross_encoder.strategy import (
                 CrossEncoderReranker,
             )

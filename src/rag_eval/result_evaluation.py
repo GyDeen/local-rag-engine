@@ -9,6 +9,42 @@ from rag_eval.cosine.result_evaluation import (
 )
 
 
+def page_metrics(results: list[dict], metrics: tuple[str, ...]) -> dict:
+    """Score distinct source/page pairs once per case, excluding cases without page labels."""
+    scores = {name: [] for name in metrics}
+    for row in results:
+        gold = {
+            (ref["source"], ref["page"])
+            for ref in row["references"]
+            if ref.get("page") is not None
+        }
+        if not gold:
+            continue
+        ordered = dict.fromkeys(
+            (chunk["source"], page)
+            for chunk in row["application"]["ranked_chunks"]
+            for page in chunk["pages"]
+        )
+        ranks = [rank for rank, pair in enumerate(ordered, 1) if pair in gold]
+        for name, values in scores.items():
+            metric, cutoff = name.split("@")
+            k = int(cutoff)
+            if metric == "MRR":
+                score = 1 / ranks[0] if ranks and ranks[0] <= k else 0
+            elif metric == "Page":
+                score = int(bool(ranks) and ranks[0] == 1)
+            else:
+                score = sum(rank <= k for rank in ranks) / len(gold)
+            values.append(score)
+    return {
+        name: {
+            "mean": statistics.mean(values) if values else None,
+            "cases": len(values),
+        }
+        for name, values in scores.items()
+    }
+
+
 def summarize_question_results(results: list[dict]) -> dict:
     """Aggregate populated scores and count cases by answerability."""
     summary = {"cases": len(results)}
@@ -64,5 +100,6 @@ __all__ = [
     "evaluate_output_files",
     "evaluate_result",
     "reference_coverage",
+    "page_metrics",
     "summarize_question_results",
 ]

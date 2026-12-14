@@ -5,6 +5,7 @@ import urllib.error
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from rag_engine.engine.llm.llm_callers import (
@@ -12,10 +13,10 @@ from rag_engine.engine.llm.llm_callers import (
     OLLAMA_MODEL,
     preload_ollama_model,
 )
-from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import GenerationError, ModelResponseError
-from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
+from rag_engine.runtime import RagService, RetrievalSettings
+from rag_engine.runtime.profile import GenerationSettings, Settings, load_config
 from rag_engine.serving.answers import answer_evidence_fits, answer_question
 from rag_engine.serving.backend import (
     BackendHealth,
@@ -23,6 +24,7 @@ from rag_engine.serving.backend import (
     ServiceUnavailableError,
 )
 from rag_engine.serving.models import QuestionResponse
+from rag_engine.settings import DEFAULT_CONTEXT_LENGTH
 
 from .generation import (
     ConcurrencyGenerationConfig,
@@ -46,11 +48,12 @@ class GenerationBackend:
         retrieval_only: bool = False,
         model: str = OLLAMA_MODEL,
         host: str = OLLAMA_HOST,
+        context_length: int = DEFAULT_CONTEXT_LENGTH,
     ) -> None:
         self.service = service
         self._model = model
         self._host = host
-        self._context_length = int(os.getenv("RAG_GENERATION_CONTEXT_LENGTH", "8192"))
+        self._context_length = context_length
         self._generation = None if retrieval_only else GenerationPool(options=options)
         self._retrieval = RetrievalPool(retrieval_options)
         self._requests: set[asyncio.Task[Any]] = set()
@@ -166,13 +169,11 @@ class GenerationBackend:
         await self._retrieval.close()
 
 
-async def _load_service(*, retrieval_only: bool, model: str, host: str) -> RagService:
-    """Load the shared runtime and preload the server-owned generation model."""
-    rank_limit = os.getenv("RAG_EVIDENCE_RANK_LIMIT")
-    options = RetrievalOptions(
-        evidence_rank_limit=int(rank_limit) if rank_limit else None,
-    )
-    settings: dict[str, Any] = {
+def _server_settings() -> Settings:
+    """A selected file owns all model settings. Support env-only deployments."""
+    if path := os.getenv("RAG_CONFIG", "").strip():
+        return load_config(Path(path))
+    retrieval = {
         name: value
         for name in (
             "database_path",
@@ -180,19 +181,34 @@ async def _load_service(*, retrieval_only: bool, model: str, host: str) -> RagSe
             "embedding_model",
             "reranker",
             "cross_encoder_model",
+            "dense_weight",
+            "rerank_metadata",
+            "evidence_rank_limit",
+            "rerank_limit",
         )
         if (value := os.getenv(f"RAG_{name.upper()}"))
     }
-    agentic = settings.get("reranker") == "llm"
-    if agentic:
-        settings.pop("cross_encoder_model", None)
-        settings["llm_caller"] = make_ollama_reranker(model=model, host=host)
-    elif configured_weight := os.getenv("RAG_DENSE_WEIGHT"):
-        settings["dense_weight"] = float(configured_weight)
-    runtime = await asyncio.to_thread(RagRuntime.load, **settings)
-    if not retrieval_only or agentic:
-        await asyncio.to_thread(preload_ollama_model, model=model, host=host)
-    return RagService(runtime, options=options)
+    return Settings(
+        retrieval=RetrievalSettings.model_validate(retrieval),
+        generation=GenerationSettings(
+            model=os.getenv("OLLAMA_MODEL", OLLAMA_MODEL),
+            host=os.getenv("OLLAMA_HOST", OLLAMA_HOST),
+            context_length=int(
+                os.getenv("RAG_GENERATION_CONTEXT_LENGTH", DEFAULT_CONTEXT_LENGTH)
+            ),
+        ),
+    )
+
+
+async def _load_service(settings: Settings, *, retrieval_only: bool) -> RagService:
+    service = await asyncio.to_thread(settings.build_service)
+    if not retrieval_only or settings.retrieval.reranker == "llm":
+        await asyncio.to_thread(
+            preload_ollama_model,
+            model=settings.generation.model,
+            host=settings.generation.host,
+        )
+    return service
 
 
 @asynccontextmanager
@@ -213,21 +229,15 @@ async def create_backend(
         if retrieval_only is not None
         else os.getenv("RAG_RETRIEVAL_ONLY", "0").lower() in {"1", "true", "yes"}
     )
-    model = os.getenv("OLLAMA_MODEL", OLLAMA_MODEL)
-    host = os.getenv("OLLAMA_HOST", OLLAMA_HOST)
+    settings = _server_settings()
+    if service is None:
+        service = await _load_service(settings, retrieval_only=only_retrieve)
     backend = GenerationBackend(
-        (
-            service
-            if service is not None
-            else await _load_service(
-                retrieval_only=only_retrieve, model=model, host=host
-            )
-        ),
+        service,
         configured_options,
         retrieval_options=retrieval_config,
         retrieval_only=only_retrieve,
-        model=model,
-        host=host,
+        **settings.generation.model_dump(),
     )
     try:
         yield backend

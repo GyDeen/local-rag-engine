@@ -21,30 +21,30 @@ from rag_engine.engine.vector_store.database_metadata_model import (
 )
 from rag_engine.exceptions import RetrievalError
 from rag_engine.logging_config import log_operation
-from rag_engine.settings import DEFAULT_FILE_LIMIT
+from rag_engine.settings import DEFAULT_FILE_LIMIT, DEFAULT_RETRIEVAL
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
-MAX_SEARCH_ROUNDS = 2
+MAX_SEARCH_ROUNDS = DEFAULT_RETRIEVAL["max_rounds"]
 
 # Total passage text the judge may see in one call. The judge can only rank what
 # it is shown, so this has to cover the candidate pool, but it also sets the
 # prompt size and the generator's context is finite (16,384 tokens by default).
 # 24,000 characters is roughly 6,500 tokens of evidence, leaving room for the
 # instructions, the alarm and the JSON reply.
-DEFAULT_POOL_CHAR_BUDGET = 24000
+DEFAULT_POOL_CHAR_BUDGET = DEFAULT_RETRIEVAL["llm_pool_char_budget"]
 
 # Ceiling on one chunk's contribution. The corpus holds chunks up to 7,400
 # characters, so without a per-chunk cap three long passages would consume the
 # whole budget above and starve every other candidate. Truncated chunks are
 # flagged so the model treats their text as incomplete.
-DEFAULT_POOL_CHUNK_CHARS = 4000
+DEFAULT_POOL_CHUNK_CHARS = DEFAULT_RETRIEVAL["llm_pool_chunk_chars"]
 
 # Chunks fetched per supplementary query, and how far `search_unseen` may widen
 # the ranked list while looking for passages the model has not seen yet.
-DEFAULT_SUPPLEMENT_LIMIT = 5
-DEFAULT_MAX_CANDIDATES = 100
+DEFAULT_SUPPLEMENT_LIMIT = DEFAULT_RETRIEVAL["llm_supplement_limit"]
+DEFAULT_MAX_CANDIDATES = DEFAULT_RETRIEVAL["llm_max_candidates"]
 
 
 @dataclass(slots=True)

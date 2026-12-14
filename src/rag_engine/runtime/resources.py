@@ -17,7 +17,9 @@ from rag_engine.settings import (
     DEFAULT_DENSE_WEIGHT,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_FILE_LIMIT,
+    DEFAULT_RERANKER,
     RERANKERS,
+    rerank_metadata_mode,
 )
 
 if TYPE_CHECKING:
@@ -35,12 +37,12 @@ class RagRuntime:
 
     embedder: SentenceTransformer
     database: ChunkSearch
-    reranker: str = "cross_encoder"
+    reranker: str = DEFAULT_RERANKER
     rerank_strategy: RerankStrategy | None = None
-    file_limit: int = DEFAULT_FILE_LIMIT
+    file_limit: int | None = DEFAULT_FILE_LIMIT
 
     def __post_init__(self) -> None:
-        if self.file_limit < 1:
+        if self.file_limit is not None and self.file_limit < 1:
             raise ValueError("file_limit must be at least 1")
         if self.reranker not in RERANKERS:
             raise ValueError(f"Unknown reranker {self.reranker!r}")
@@ -59,11 +61,12 @@ class RagRuntime:
         cls,
         *,
         embedding_model: str = DEFAULT_EMBEDDING_MODEL,
-        reranker: str = "cross_encoder",
+        reranker: str = DEFAULT_RERANKER,
         cross_encoder_model: str = DEFAULT_CROSS_ENCODER_MODEL,
         dense_weight: float = DEFAULT_DENSE_WEIGHT,
+        rerank_metadata: str | None = None,
         llm_caller: LLMCaller | None = None,
-        file_limit: int = DEFAULT_FILE_LIMIT,
+        file_limit: int | None = DEFAULT_FILE_LIMIT,
         database_backend: str = DEFAULT_DATABASE_BACKEND,
         database_path: str | Path = DEFAULT_DATABASE_PATH,
         collection: str = DEFAULT_COLLECTION_NAME,
@@ -71,7 +74,7 @@ class RagRuntime:
         """Load once, opening an existing index without creating or repairing it."""
         if reranker not in RERANKERS:
             raise ValueError(f"Unknown reranker {reranker!r}")
-        if file_limit < 1:
+        if file_limit is not None and file_limit < 1:
             raise ValueError("file_limit must be at least 1")
         if reranker == "llm" and llm_caller is None:
             raise ValueError("The 'llm' reranker requires an llm_caller")
@@ -87,7 +90,10 @@ class RagRuntime:
             reranker,
             cross_encoder_model=cross_encoder_model,
             dense_weight=dense_weight,
+            rerank_metadata=(
+                rerank_metadata_mode() if rerank_metadata is None else rerank_metadata
+            ),
             llm_caller=llm_caller,
-            file_limit=file_limit,
+            file_limit=file_limit or DEFAULT_FILE_LIMIT,
         )
         return cls(embedder, database, reranker, rerank_strategy, file_limit)

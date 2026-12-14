@@ -386,6 +386,7 @@ def test_exploration_rejects_a_different_file_limit_for_a_loaded_strategy():
 
 
 def test_cross_encoder_reranker_scores_and_sorts(monkeypatch):
+    monkeypatch.delenv("RAG_RERANK_METADATA", raising=False)
     from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
 
     model = Mock(prompts={}, default_prompt_name=None, max_seq_length=512)
@@ -404,7 +405,7 @@ def test_cross_encoder_reranker_scores_and_sorts(monkeypatch):
     assert [candidate.score for candidate in ranked] == [0.9, 0.5, 0.2]
     assert (
         model.predict.call_args.args[0]
-        == [("reset the queue", "Documented procedure")] * 3
+        == [("reset the queue", "Procedure\nDocumented procedure")] * 3
     )
     assert [candidate.chunk.chunk_id for candidate in candidates] == ["a", "b", "c"]
     assert model.predict.call_args.kwargs["processing_kwargs"] == {
@@ -422,7 +423,9 @@ def test_cross_encoder_checks_the_complete_input_before_scoring(monkeypatch):
     )
     model.preprocess.return_value = {"input_ids": Mock(shape=(1, 13))}
     monkeypatch.setattr(cross_encoder, "CrossEncoder", Mock(return_value=model))
-    reranker = cross_encoder.CrossEncoderReranker("local-cross-encoder")
+    reranker = cross_encoder.CrossEncoderReranker(
+        "local-cross-encoder", metadata_mode="none"
+    )
 
     with pytest.raises(RerankingError, match="13 tokens.*12 tokens"):
         reranker.rerank("reset the queue", build_rerank_candidates([chunk("a")]))
@@ -449,7 +452,9 @@ def test_cross_encoder_blends_one_model_with_stage_one_scores(monkeypatch):
     candidates[0].score = 1.0
     candidates[1].score = 0.9
 
-    ranked = cross_encoder.CrossEncoderReranker().rerank("reset the queue", candidates)
+    ranked = cross_encoder.CrossEncoderReranker(dense_weight=0.15).rerank(
+        "reset the queue", candidates
+    )
 
     assert [candidate.chunk.chunk_id for candidate in ranked] == ["a", "b"]
     assert [candidate.score for candidate in ranked] == pytest.approx([0.575, 0.5685])
@@ -910,22 +915,20 @@ def test_the_llm_budgets_reach_the_exploration(monkeypatch):
     ],
 )
 def test_llm_budgets_must_be_positive(tmp_path, setting, value, message):
-    from rag_eval.config import load_config
+    from rag_engine.runtime.profile import load_config
 
     path = tmp_path / "evaluation.json"
-    path.write_text(json.dumps({"generation": {setting: value}}))
+    path.write_text(json.dumps({"retrieval": {setting: value}}))
     with pytest.raises(ValueError, match=message):
         load_config(path)
 
 
 def test_max_candidates_must_cover_the_supplement_limit(tmp_path):
-    from rag_eval.config import load_config
+    from rag_engine.runtime.profile import load_config
 
     path = tmp_path / "evaluation.json"
     path.write_text(
-        json.dumps(
-            {"generation": {"llm_supplement_limit": 10, "llm_max_candidates": 5}}
-        )
+        json.dumps({"retrieval": {"llm_supplement_limit": 10, "llm_max_candidates": 5}})
     )
     with pytest.raises(ValueError, match="llm_max_candidates"):
         load_config(path)

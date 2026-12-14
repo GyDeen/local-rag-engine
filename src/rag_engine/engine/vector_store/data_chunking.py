@@ -12,8 +12,7 @@ from rag_engine.engine.vector_store.metadata_extraction import (
     extract_document_metadata,
 )
 from rag_engine.logging_config import log_operation
-
-DEFAULT_MAX_CHUNK_TOKENS = 512
+from rag_engine.settings import DEFAULT_MAX_CHUNK_TOKENS, DEFAULT_OVERLAP_TOKENS
 
 HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 # CommonMark fences: up to three leading spaces, three or more backticks or tildes.
@@ -524,7 +523,7 @@ def chunk_markdown_file(
     *,
     token_counter: TokenCounter,
     max_chunk_tokens: int = DEFAULT_MAX_CHUNK_TOKENS,
-    overlap_tokens: int = 0,
+    overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
     document_metadata: Mapping[str, MetadataValue] | None = None,
     page_spans: Sequence[Mapping[str, int]] = (),
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
@@ -634,7 +633,7 @@ def chunk_documents(
     *,
     token_counter: TokenCounter,
     max_chunk_tokens: int = DEFAULT_MAX_CHUNK_TOKENS,
-    overlap_tokens: int = 0,
+    overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
     manifest_path: Path | None = None,
     metadata_by_document: Mapping[str, Mapping[str, MetadataValue]] | None = None,
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,

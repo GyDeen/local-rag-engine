@@ -12,7 +12,7 @@ from rag_engine.engine.vector_store.backends import open_database
 from rag_engine.engine.vector_store.create_database import create_database
 from rag_engine.engine.vector_store.metadata_extraction import MetadataFieldRule
 from rag_engine.ingestion import ingest_documents
-from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
+from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings
 from rag_engine.serving import answers
 from rag_engine.serving.app import create_app
 from rag_engine.serving.concurrency import create_backend
@@ -70,7 +70,7 @@ def test_ingest_index_and_question_without_labels_or_catalogue(tmp_path):
             reranker="none",
             file_limit=3,
         ),
-        RetrievalOptions(),
+        RetrievalSettings(),
     )
     # Retrieval uses stored text and provenance, not the original documents.
     for path in source.iterdir():
@@ -131,7 +131,7 @@ def test_document_metadata_controls_http_retrieval(tmp_path):
             ),
             reranker="none",
         ),
-        RetrievalOptions(),
+        RetrievalSettings(),
     )
     question = "What should I check?"
     with TestClient(

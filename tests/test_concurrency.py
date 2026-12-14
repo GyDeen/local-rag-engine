@@ -14,10 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rag_engine.engine.llm import llm_callers
-from rag_engine.engine.rerank.candidate import RerankCandidate
+from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
-from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
+from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings
 from rag_engine.runtime.service import question_result
 from rag_engine.serving import answers as question_answers
 from rag_engine.serving.app import create_app
@@ -140,20 +140,18 @@ def test_http_retrieval_runs_four_workers_and_rejects_overflow(
     asyncio.run(scenario())
 
 
-def test_retrieval_response_keeps_stitched_text_and_every_source_id(runtime_service):
+def test_retrieval_response_keeps_text_and_source_id(runtime_service):
     runtime, _ = runtime_service
     chunk = runtime.database.search(query=[0])[0]
     chunk.metadata["source_pages"] = [3, 4]
-    candidate = RerankCandidate(
-        chunk, "First passage. Second passage.", chunk_ids=("first", "second")
-    )
+    candidate = Evidence(chunk, chunk.text)
     result = RetrieveResponse.model_validate(
         question_result(
             "Which procedure documents a", RetrievalResult([candidate], "none", "test")
         )
     )
     assert result.evidence[0].text == candidate.text
-    assert result.evidence[0].chunk_ids == ["first", "second"]
+    assert result.evidence[0].chunk_ids == [chunk.chunk_id]
     assert result.evidence[0].path == "a.md"
     assert result.evidence[0].pages == [3, 4]
 
@@ -164,7 +162,7 @@ def test_retrieval_only_startup_skips_ollama_and_returns_evidence(
     runtime, options = runtime_service
     loader = Mock(return_value=runtime)
     preload = Mock(side_effect=AssertionError("Ollama must not be loaded"))
-    monkeypatch.setattr(backend_module.RagRuntime, "load", loader)
+    monkeypatch.setattr(RagRuntime, "load", loader)
     monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
     monkeypatch.setenv("RAG_RETRIEVAL_ONLY", "1")
     with TestClient(create_app()) as client:
@@ -183,7 +181,8 @@ def test_retrieval_only_startup_skips_ollama_and_returns_evidence(
         assert response.status_code == 200
         assert response.json()["answer"] is None
         assert response.json()["evidence"]
-    loader.assert_called_once_with()
+    loader.assert_called_once()
+    assert loader.call_args.kwargs["reranker"] == "cross_encoder"
     preload.assert_not_called()
     # Also exercise retrieval through a configured service without any generator.
     with TestClient(
@@ -435,7 +434,7 @@ def runtime_service():
     database.search.side_effect = lambda **kwargs: [chunks[kwargs["query"][0]]]
     strategy = SimpleNamespace(rerank=Mock(side_effect=lambda query, pool: pool))
     runtime = RagRuntime(embedder, database, rerank_strategy=strategy)
-    return runtime, RetrievalOptions()
+    return runtime, RetrievalSettings()
 
 
 def test_http_repeated_resolve_generates_each_answer(runtime_service, monkeypatch):
@@ -770,14 +769,15 @@ def test_default_app_loads_one_runtime_and_preloads_generation(
     runtime, _options = runtime_service
     loader = Mock(return_value=runtime)
     preload = Mock()
-    monkeypatch.setattr(backend_module.RagRuntime, "load", loader)
+    monkeypatch.setattr(RagRuntime, "load", loader)
     monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
     monkeypatch.setenv("OLLAMA_MODEL", "test-model")
     monkeypatch.setenv("OLLAMA_HOST", "http://model-server:11434")
     monkeypatch.setenv("RAG_CROSS_ENCODER_MODEL", "model/cross-encoder")
     with TestClient(create_app()) as client:
         assert client.get("/health/ready").status_code == 200
-        loader.assert_called_once_with(cross_encoder_model="model/cross-encoder")
+        loader.assert_called_once()
+        assert loader.call_args.kwargs["cross_encoder_model"] == "model/cross-encoder"
         preload.assert_called_once_with(
             model="test-model", host="http://model-server:11434"
         )
@@ -791,8 +791,11 @@ def test_retrieval_only_app_loads_ollama_for_agentic_reranking(
     caller = Mock()
     reranker_factory = Mock(return_value=caller)
     preload = Mock()
-    monkeypatch.setattr(backend_module.RagRuntime, "load", loader)
-    monkeypatch.setattr(backend_module, "make_ollama_reranker", reranker_factory)
+    monkeypatch.setattr(RagRuntime, "load", loader)
+    monkeypatch.setattr(
+        "rag_engine.engine.rerank.llm_reranker.callers.make_ollama_reranker",
+        reranker_factory,
+    )
     monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
     monkeypatch.setenv("RAG_RETRIEVAL_ONLY", "1")
     monkeypatch.setenv("RAG_RERANKER", "llm")
@@ -804,9 +807,11 @@ def test_retrieval_only_app_loads_ollama_for_agentic_reranking(
         assert client.get("/health/ready").status_code == 200
         assert client.app.state.backend._generation is None
 
-    loader.assert_called_once_with(reranker="llm", llm_caller=caller)
+    loader.assert_called_once()
+    assert loader.call_args.kwargs["reranker"] == "llm"
+    assert loader.call_args.kwargs["llm_caller"] is caller
     reranker_factory.assert_called_once_with(
-        model="test-model", host="http://model-server:11434"
+        context_length=16384, model="test-model", host="http://model-server:11434"
     )
     preload.assert_called_once_with(
         model="test-model", host="http://model-server:11434"
@@ -815,7 +820,7 @@ def test_retrieval_only_app_loads_ollama_for_agentic_reranking(
 
 def test_preload_failure_prevents_startup(runtime_service, monkeypatch):
     runtime, _options = runtime_service
-    monkeypatch.setattr(backend_module.RagRuntime, "load", Mock(return_value=runtime))
+    monkeypatch.setattr(RagRuntime, "load", Mock(return_value=runtime))
     monkeypatch.setattr(
         backend_module,
         "preload_ollama_model",

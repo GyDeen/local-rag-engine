@@ -3,11 +3,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rag_engine.logging_config import log_operation
-from rag_engine.settings import DEFAULT_DATABASE_BACKEND, DEFAULT_DOCS_ROOT
+from rag_engine.settings import (
+    DEFAULT_DATABASE_BACKEND,
+    DEFAULT_DOCS_ROOT,
+    DEFAULT_MAX_CHUNK_TOKENS,
+    DEFAULT_OVERLAP_TOKENS,
+)
 
 from .backends import get_database_backend
 from .data_chunking import (
-    DEFAULT_MAX_CHUNK_TOKENS,
     TokenCounter,
     chunk_documents,
 )
@@ -83,7 +87,7 @@ def create_database(
     manifest_path: str | Path | None = None,
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
     max_chunk_tokens: int | None = None,
-    overlap_tokens: int = 0,
+    overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
     cross_encoder_model: str | None = None,
     **settings: Any,
 ) -> int:
