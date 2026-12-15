@@ -571,8 +571,7 @@ def test_index_cli_passes_build_configuration(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["indexed_chunks"] == 12
 
 
-@pytest.mark.parametrize("reranker", ["none", "llm"])
-def test_index_cli_skips_the_ce_tokenizer_when_ce_is_disabled(monkeypatch, reranker):
+def test_index_cli_skips_the_ce_tokenizer_when_ce_is_disabled(monkeypatch):
     builder = Mock(return_value=1)
     monkeypatch.setattr(index_cli, "create_database", builder)
     monkeypatch.setitem(
@@ -584,8 +583,7 @@ def test_index_cli_skips_the_ce_tokenizer_when_ce_is_disabled(monkeypatch, reran
     monkeypatch.setenv("RAG_RERANKER", "cross_encoder")
 
     assert (
-        index_cli.main(["--config", "configs/default.json", "--reranker", reranker])
-        == 0
+        index_cli.main(["--config", "configs/default.json", "--reranker", "none"]) == 0
     )
 
     assert builder.call_args.kwargs["cross_encoder_model"] is None

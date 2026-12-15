@@ -783,39 +783,11 @@ def test_default_app_loads_one_runtime_and_preloads_generation(
         )
 
 
-def test_retrieval_only_app_loads_ollama_for_agentic_reranking(
-    runtime_service, monkeypatch
-):
-    runtime, _options = runtime_service
-    loader = Mock(return_value=runtime)
-    caller = Mock()
-    reranker_factory = Mock(return_value=caller)
-    preload = Mock()
-    monkeypatch.setattr(RagRuntime, "load", loader)
-    monkeypatch.setattr(
-        "rag_engine.engine.rerank.llm_reranker.callers.make_ollama_reranker",
-        reranker_factory,
-    )
-    monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
-    monkeypatch.setenv("RAG_RETRIEVAL_ONLY", "1")
+def test_http_rejects_removed_reranker_before_loading(monkeypatch):
+    monkeypatch.delenv("RAG_CONFIG", raising=False)
     monkeypatch.setenv("RAG_RERANKER", "llm")
-    monkeypatch.setenv("RAG_CROSS_ENCODER_MODEL", "unused-cross-encoder")
-    monkeypatch.setenv("OLLAMA_MODEL", "test-model")
-    monkeypatch.setenv("OLLAMA_HOST", "http://model-server:11434")
-
-    with TestClient(create_app()) as client:
-        assert client.get("/health/ready").status_code == 200
-        assert client.app.state.backend._generation is None
-
-    loader.assert_called_once()
-    assert loader.call_args.kwargs["reranker"] == "llm"
-    assert loader.call_args.kwargs["llm_caller"] is caller
-    reranker_factory.assert_called_once_with(
-        context_length=16384, model="test-model", host="http://model-server:11434"
-    )
-    preload.assert_called_once_with(
-        model="test-model", host="http://model-server:11434"
-    )
+    with pytest.raises(ValueError, match="reranker"):
+        backend_module._server_settings()
 
 
 def test_preload_failure_prevents_startup(runtime_service, monkeypatch):

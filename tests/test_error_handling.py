@@ -28,7 +28,6 @@ from rag_engine.exceptions import (
     IndexingError,
     ModelResponseError,
     RerankingError,
-    RerankResponseError,
     RetrievalError,
     ServiceBusyError,
     SourceDocumentError,
@@ -57,7 +56,6 @@ def recorded_logs(monkeypatch, caplog):
         (SourceDocumentError("private document path"), 503),
         (DatabaseError("private index path"), 503),
         (ModelResponseError("private model output"), 502),
-        (RerankResponseError("private model output"), 502),
         (KeyError("private programming error"), 500),
     ],
 )

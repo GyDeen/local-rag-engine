@@ -9,7 +9,6 @@ from rag_engine.engine.llm.answer_validation import (
 )
 from rag_engine.engine.llm.evidence import UNKNOWN, build_doc_refs, normalise_chunks
 from rag_engine.engine.llm.prompts import SYSTEM_PROMPT, build_user_prompt
-from rag_engine.engine.rerank.llm_reranker.strategy import LLMCaller
 from rag_engine.engine.retrieve.evidence import to_stored
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
 from rag_engine.exceptions import GenerationError
@@ -31,7 +30,7 @@ def build_unknown_answer(reason: str = "") -> dict[str, Any]:
 
 
 def build_ollama_final_answer(
-    ollama_caller: LLMCaller,
+    ollama_caller: Callable[[str, str], str],
 ) -> Callable[..., dict[str, Any]]:
     """Return a ``final_answer_fn`` that generates the answer with Ollama."""
 
@@ -61,9 +60,7 @@ def generate_answer(
 ) -> dict[str, Any]:
     """Write one grounded answer from an already-selected evidence set.
 
-    Generation neither ranks nor retrieves. It writes only the answer text;
-    source references, coverage, and notes come from selected evidence and the
-    retrieval verdict.
+    Source references are derived from the selected evidence.
     """
 
     selected = retrieval.evidence
@@ -88,29 +85,14 @@ def generate_answer(
         }
         doc_refs = []
 
-    assessment = retrieval.assessment
-    sufficient = assessment is not None and assessment.sufficient
-    has_unknown = (
-        answer["summary"] == UNKNOWN
-        or UNKNOWN in answer["likely_causes"]
-        or UNKNOWN in answer["resolution_steps"]
-    )
     answer["doc_refs"] = doc_refs
-    answer["doc_coverage"] = (
-        "full" if doc_refs and sufficient and not has_unknown else "partial"
-    )
+    # Retrieval alone cannot establish complete coverage of an answer.
+    answer["doc_coverage"] = "partial"
     answer["notes"] = (
         "Generated only from the provided chunks."
         if chunks
         else "No supported evidence selected."
     )
-    if assessment is not None and not assessment.sufficient:
-        gaps = assessment.missing + assessment.operator_questions
-        answer["notes"] = (
-            answer["notes"]
-            + " Unresolved: "
-            + "; ".join(gaps or [retrieval.stop_reason])
-        ).strip()
     return {
         "answer": answer,
         "retrieval": retrieval.as_dict(),

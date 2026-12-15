@@ -93,30 +93,15 @@ def test_cli_configures_chunk_and_expansion_limits():
         4,
         0,
     )
-    assert args.llm_file_limit is None
 
 
 @pytest.mark.parametrize(
-    "flag", ["--section-limit", "--file-limit", "--limit", "--llm-file-limit"]
+    "flag",
+    ["--section-limit", "--file-limit", "--limit", "--llm-file-limit", "--max-rounds"],
 )
 def test_retrieval_rejects_obsolete_or_inapplicable_limits(flag):
     with pytest.raises(SystemExit):
         cli._parse_arguments(["Worker?", "--config", "configs/default.json", flag, "2"])
-
-
-def test_llm_reranking_accepts_its_own_source_limit():
-    args = cli._parse_arguments(
-        [
-            "Worker?",
-            "--config",
-            "configs/default.json",
-            "--reranker",
-            "llm",
-            "--llm-file-limit",
-            "2",
-        ]
-    )
-    assert args.llm_file_limit == 2
 
 
 def test_backend_option_requires_a_choice_of_backends(monkeypatch):

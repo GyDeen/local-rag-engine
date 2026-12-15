@@ -141,7 +141,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--model",
-        help="Ollama model used for answering and optional LLM reranking.",
+        help="Ollama model used for answering.",
     )
     parser.add_argument("--host", help="Ollama server address.")
     parser.add_argument("--context-length", type=int)

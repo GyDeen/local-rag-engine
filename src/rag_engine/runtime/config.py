@@ -31,6 +31,7 @@ from rag_engine.settings import (
     DEFAULT_RERANKER,
     DEFAULT_RETRIEVAL,
     PROJECT_ROOT,
+    Reranker,
     RerankMetadata,
 )
 
@@ -79,7 +80,7 @@ class RetrievalSettings(BaseModel):
     database_backend: str = Field(default=DEFAULT_DATABASE_BACKEND, min_length=1)
     collection: str = Field(default=DEFAULT_COLLECTION_NAME, min_length=1)
     embedding_model: str = Field(default=DEFAULT_EMBEDDING_MODEL, min_length=1)
-    reranker: Literal["none", "cross_encoder", "llm"] = DEFAULT_RERANKER
+    reranker: Reranker = DEFAULT_RERANKER
     cross_encoder_model: str = Field(default=DEFAULT_CROSS_ENCODER_MODEL, min_length=1)
     rerank_metadata: RerankMetadata = DEFAULT_RERANK_METADATA
     dense_weight: float = Field(default=DEFAULT_DENSE_WEIGHT, ge=0, le=1)
@@ -87,25 +88,15 @@ class RetrievalSettings(BaseModel):
 
     chunk_limit: PositiveInt = DEFAULT_RETRIEVAL["chunk_limit"]
     rerank_limit: PositiveInt = DEFAULT_RETRIEVAL["rerank_limit"]
-    llm_chunk_limit: PositiveInt | None = DEFAULT_RETRIEVAL["llm_chunk_limit"]
-    max_rounds: NonNegativeInt = DEFAULT_RETRIEVAL["max_rounds"]
     evidence_char_budget: PositiveInt | None = DEFAULT_RETRIEVAL["evidence_char_budget"]
     expansion_radius: NonNegativeInt | None = DEFAULT_RETRIEVAL["expansion_radius"]
-    llm_pool_char_budget: PositiveInt = DEFAULT_RETRIEVAL["llm_pool_char_budget"]
-    llm_pool_chunk_chars: PositiveInt = DEFAULT_RETRIEVAL["llm_pool_chunk_chars"]
-    llm_supplement_limit: PositiveInt = DEFAULT_RETRIEVAL["llm_supplement_limit"]
-    llm_max_candidates: PositiveInt = DEFAULT_RETRIEVAL["llm_max_candidates"]
     evidence_rank_limit: PositiveInt | None = DEFAULT_RETRIEVAL["evidence_rank_limit"]
     hybrid_search: bool = DEFAULT_RETRIEVAL["hybrid_search"]
 
     @model_validator(mode="after")
     def check_limits(self) -> Self:
-        for key in ("chunk_limit", "llm_chunk_limit"):
-            limit = getattr(self, key)
-            if limit is not None and limit < self.file_limit:
-                raise ValueError(f"{key} must be at least the configured file_limit")
-        if self.llm_max_candidates < self.llm_supplement_limit:
-            raise ValueError("llm_max_candidates must be at least llm_supplement_limit")
+        if self.chunk_limit < self.file_limit:
+            raise ValueError("chunk_limit must be at least the configured file_limit")
         return self
 
 
@@ -187,16 +178,7 @@ class Settings(BaseModel):
     def build_service(self) -> "RagService":
         from .service import RagService
 
-        caller = None
-        if self.retrieval.reranker == "llm":
-            from rag_engine.engine.rerank.llm_reranker.callers import (
-                make_ollama_reranker,
-            )
-
-            caller = make_ollama_reranker(**self.generation.model_dump())
-        runtime = RagRuntime.load(
-            **self.retrieval.model_dump(include=RESOURCE_FIELDS), llm_caller=caller
-        )
+        runtime = RagRuntime.load(**self.retrieval.model_dump(include=RESOURCE_FIELDS))
         return RagService(runtime, self.retrieval)
 
 

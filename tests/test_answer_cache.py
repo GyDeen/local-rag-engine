@@ -37,7 +37,6 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
     retrieval = RetrievalResult(
         evidence=[Evidence(chunk, chunk.text)],
         strategy="none",
-        stop_reason="strategy_selected",
     )
     operations = {"database": 0, "retrieval": 0, "llm": 0}
 
@@ -149,7 +148,6 @@ def _make_fresh_harness(tmp_path, monkeypatch):
     retrieval = RetrievalResult(
         evidence=[Evidence(chunk, chunk.text)],
         strategy="none",
-        stop_reason="strategy_selected",
     )
     operations = {"llm": 0}
 

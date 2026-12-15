@@ -16,8 +16,6 @@ from rag_eval.cases import load_question_cases, reference_answers
 
 
 def _benchmark(config: Settings) -> int:
-    if config.retrieval.reranker == "llm":
-        raise ValueError("Benchmarks support none or cross_encoder reranking")
     cases = load_cases(config.benchmark)
     service = config.build_service()
     args = config.benchmark

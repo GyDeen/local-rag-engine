@@ -58,11 +58,6 @@ def add_retrieval_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         help="Neighbours per anchor side. Zero selects anchors only.",
     )
-    parser.add_argument(
-        "--max-rounds",
-        type=int,
-        help="Maximum supplementary search rounds for LLM reranking.",
-    )
 
 
 def explicit(args: argparse.Namespace, names: Iterable[str]) -> dict:
@@ -81,8 +76,6 @@ def resolve_arguments(
         "retrieval": explicit(args, RetrievalSettings.model_fields),
         "generation": explicit(args, GenerationSettings.model_fields),
     }
-    if getattr(args, "llm_file_limit", None) is not None:
-        overrides["retrieval"]["file_limit"] = args.llm_file_limit
     if indexing:
         overrides["index"] = explicit(args, IndexSettings.model_fields)
     elif args.question is None:

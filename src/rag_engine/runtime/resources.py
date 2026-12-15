@@ -26,8 +26,6 @@ from rag_engine.settings import (
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
-    from rag_engine.engine.rerank.llm_reranker.strategy import LLMCaller
-
 
 @dataclass(frozen=True, slots=True)
 class RagRuntime:
@@ -66,7 +64,6 @@ class RagRuntime:
         cross_encoder_model: str = DEFAULT_CROSS_ENCODER_MODEL,
         dense_weight: float = DEFAULT_DENSE_WEIGHT,
         rerank_metadata: RerankMetadata = DEFAULT_RERANK_METADATA,
-        llm_caller: LLMCaller | None = None,
         file_limit: int | None = DEFAULT_FILE_LIMIT,
         database_backend: str = DEFAULT_DATABASE_BACKEND,
         database_path: str | Path = DEFAULT_DATABASE_PATH,
@@ -77,8 +74,6 @@ class RagRuntime:
             raise ValueError(f"Unknown reranker {reranker!r}")
         if file_limit is not None and file_limit < 1:
             raise ValueError("file_limit must be at least 1")
-        if reranker == "llm" and llm_caller is None:
-            raise ValueError("The 'llm' reranker requires an llm_caller")
         database = open_database(
             backend=database_backend,
             database_path=database_path,
@@ -92,7 +87,5 @@ class RagRuntime:
             cross_encoder_model=cross_encoder_model,
             dense_weight=dense_weight,
             rerank_metadata=rerank_metadata,
-            llm_caller=llm_caller,
-            file_limit=file_limit or DEFAULT_FILE_LIMIT,
         )
         return cls(embedder, database, reranker, rerank_strategy, file_limit)

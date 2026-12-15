@@ -53,13 +53,6 @@ class RagService:
             return
         if self.options.chunk_limit < self.runtime.file_limit:
             raise ValueError("chunk_limit must be at least the configured file_limit")
-        if (
-            self.options.llm_chunk_limit is not None
-            and self.options.llm_chunk_limit < self.runtime.file_limit
-        ):
-            raise ValueError(
-                "llm_chunk_limit must be at least the configured file_limit"
-            )
 
     def retrieve_question(
         self,

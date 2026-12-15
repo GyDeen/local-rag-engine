@@ -202,7 +202,7 @@ def _server_settings() -> Settings:
 
 async def _load_service(settings: Settings, *, retrieval_only: bool) -> RagService:
     service = await asyncio.to_thread(settings.build_service)
-    if not retrieval_only or settings.retrieval.reranker == "llm":
+    if not retrieval_only:
         await asyncio.to_thread(
             preload_ollama_model,
             model=settings.generation.model,

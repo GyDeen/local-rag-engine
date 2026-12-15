@@ -14,9 +14,6 @@ from rag_engine.engine.vector_store.backends import (
 )
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.logging_config import configure_logging
-from rag_engine.settings import (
-    DEFAULT_FILE_LIMIT,
-)
 
 
 def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -62,21 +59,8 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     add_model_arguments(parser)
     add_retrieval_arguments(parser)
-    llm = parser.add_argument_group("LLM reranking only")
-    llm.add_argument("--model")
-    llm.add_argument("--host")
-    llm.add_argument(
-        "--llm-file-limit",
-        type=int,
-        help=f"Maximum sources the LLM judge may select (default {DEFAULT_FILE_LIMIT}).",
-    )
     args = parser.parse_args(argv)
     if args.question is None:
-        if any(
-            x is not None
-            for x in (args.model, args.host, args.llm_file_limit, args.max_rounds)
-        ):
-            parser.error("LLM reranking flags require a single question")
         return resolve_arguments(parser, args)
     if any(
         value is not None
@@ -91,14 +75,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         )
     ):
         parser.error("Benchmark flags cannot accompany a single question")
-    llm_options = any(
-        x is not None
-        for x in (args.model, args.host, args.llm_file_limit, args.max_rounds)
-    )
-    resolve_arguments(parser, args)
-    if llm_options and args.settings.retrieval.reranker != "llm":
-        parser.error("LLM reranking flags require --reranker llm")
-    return args
+    return resolve_arguments(parser, args)
 
 
 def _chunk_to_evaluation_result(chunk: Chunk) -> dict[str, object]:

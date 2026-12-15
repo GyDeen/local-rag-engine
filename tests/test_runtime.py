@@ -13,10 +13,6 @@ from unittest.mock import Mock
 import pytest
 
 from rag_engine.engine.rerank.base import RerankStrategy
-from rag_engine.engine.rerank.llm_reranker.strategy import (
-    EvidenceAssessment,
-    RerankDecision,
-)
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings, resources
 
@@ -117,7 +113,7 @@ def test_runtime_accepts_and_reuses_a_custom_ranking_strategy(runtime_dependenci
     deps.cross_encoder_factory.assert_not_called()
 
 
-def test_requests_do_not_share_candidate_scores_or_trace(runtime_dependencies):
+def test_requests_do_not_share_candidate_scores(runtime_dependencies):
     deps = runtime_dependencies
     runtime = RagRuntime.load()
     service = RagService(runtime)
@@ -130,153 +126,20 @@ def test_requests_do_not_share_candidate_scores_or_trace(runtime_dependencies):
     assert second.ranked[0].score == 0.2
     assert first.evidence[0].chunk is first.ranked[0].chunk
     assert not hasattr(first.evidence[0], "score")
-    first.trace["request"] = "first"
-    assert "request" not in second.trace
 
 
-@pytest.mark.parametrize("reranker", ["none", "llm"])
 @pytest.mark.parametrize("file_limit", [1, 3])
-def test_optional_strategies_never_load_cross_encoder(
-    runtime_dependencies, monkeypatch, reranker, file_limit
-):
-    from rag_engine.engine.rerank.llm_reranker import strategy
-
+def test_disabled_reranking_skips_model(runtime_dependencies, file_limit):
     deps = runtime_dependencies
-    llm_strategy_factory = Mock(wraps=strategy.LLMReranker)
-    monkeypatch.setattr(strategy, "LLMReranker", llm_strategy_factory)
-    caller = Mock(
-        return_value=json.dumps(
-            {
-                "ranked_chunk_ids": ["manual-1"],
-                "coverage": {
-                    "explanation": ["manual-1"],
-                    "resolution": ["manual-1"],
-                },
-                "sufficient": True,
-                "missing": [],
-                "search_queries": [],
-                "operator_questions": [],
-                "reason": "Evidence explains the alarm and recovery",
-            }
-        )
-    )
-    runtime = RagRuntime.load(
-        reranker=reranker,
-        llm_caller=caller if reranker == "llm" else None,
-        file_limit=file_limit,
-    )
-    selected_strategy = runtime.rerank_strategy
-    service = RagService(
-        runtime,
-    )
+    runtime = RagRuntime.load(reranker="none", file_limit=file_limit)
+    service = RagService(runtime)
     for question in deps.questions:
         result = service.retrieve_question(question)
-        assert result.strategy == reranker
+        assert result.strategy == "none"
         assert result.evidence[0].chunk.chunk_id == "manual-1"
-    assert runtime.rerank_strategy is selected_strategy
-    if reranker == "llm":
-        assert isinstance(selected_strategy, RerankStrategy)
-        llm_strategy_factory.assert_called_once_with(caller, file_limit=file_limit)
-        assert selected_strategy.file_limit == file_limit
-        assert all(
-            json.loads(call.args[1])["file_limit"] == file_limit
-            for call in caller.call_args_list
-        )
-    else:
-        assert selected_strategy is None
-        llm_strategy_factory.assert_not_called()
+    assert runtime.rerank_strategy is None
     deps.cross_encoder_factory.assert_not_called()
     deps.encoder_factory.assert_called_once()
-    assert caller.call_count == (2 if reranker == "llm" else 0)
-
-
-def test_llm_runtime_follows_up_when_the_initial_evidence_is_insufficient(
-    runtime_dependencies,
-):
-    deps = runtime_dependencies
-    [initial] = deps.database.search.return_value
-    recovery = replace(initial, chunk_id="manual-2", section="Queue reset")
-    deps.database.search.side_effect = [[initial], [initial, recovery]]
-
-    def decision(id, *, sufficient, queries):
-        return json.dumps(
-            {
-                "ranked_chunk_ids": [id],
-                "coverage": {
-                    "explanation": [id],
-                    "resolution": [id] if sufficient else [],
-                },
-                "sufficient": sufficient,
-                "missing": [] if sufficient else ["Reset steps"],
-                "search_queries": queries,
-                "operator_questions": [],
-                "reason": "Judged the available evidence",
-            }
-        )
-
-    follow_up = "queue reset procedure"
-    caller = Mock(
-        side_effect=[
-            decision("manual-1", sufficient=False, queries=[follow_up]),
-            decision("manual-2", sufficient=True, queries=[]),
-        ]
-    )
-    runtime = RagRuntime.load(reranker="llm", llm_caller=caller)
-    service = RagService(runtime)
-
-    result = service.retrieve_question(deps.questions[0])
-
-    assert result.stop_reason == "sufficient"
-    assert [candidate.chunk.chunk_id for candidate in result.evidence] == ["manual-2"]
-    assert result.trace["searches"][0]["query"] == follow_up
-    assert caller.call_count == 2
-    deps.cross_encoder_factory.assert_not_called()
-
-
-def test_llm_runtime_accepts_a_custom_agentic_strategy(runtime_dependencies):
-    deps = runtime_dependencies
-    [initial] = deps.database.search.return_value
-    recovery = replace(initial, chunk_id="manual-2", section="Queue reset")
-    deps.database.search.side_effect = [[initial], [initial, recovery]]
-    follow_up = "queue reset procedure"
-
-    def judge(query, candidates, **round_context):
-        found = [
-            candidate
-            for candidate in candidates
-            if candidate.chunk.chunk_id == "manual-2"
-        ]
-        if found:
-            assert round_context["previous_decision"] == {"reason": "Need reset steps"}
-            return RerankDecision(found, EvidenceAssessment(sufficient=True), {})
-        return RerankDecision(
-            candidates,
-            EvidenceAssessment(sufficient=False, search_queries=[follow_up]),
-            {"reason": "Need reset steps"},
-        )
-
-    strategy = SimpleNamespace(
-        file_limit=1,
-        rerank=Mock(side_effect=AssertionError("Exploration must call judge")),
-        judge=Mock(side_effect=judge),
-    )
-    runtime = RagRuntime(
-        embedder=deps.encoder,
-        database=deps.database,
-        reranker="llm",
-        rerank_strategy=strategy,
-        file_limit=strategy.file_limit,
-    )
-    service = RagService(runtime)
-
-    result = service.retrieve_question(deps.questions[0])
-
-    assert result.stop_reason == "sufficient"
-    assert [candidate.chunk.chunk_id for candidate in result.evidence] == ["manual-2"]
-    assert result.trace["searches"][0]["query"] == follow_up
-    assert strategy.judge.call_count == 2
-    strategy.rerank.assert_not_called()
-    deps.cross_encoder_factory.assert_not_called()
 
 
 def test_missing_index_fails_before_loading_models(runtime_dependencies):
@@ -321,9 +184,9 @@ def test_blank_question_does_not_run_inference(runtime_dependencies):
     deps.cross_encoder.predict.assert_not_called()
 
 
-def test_llm_runtime_requires_caller_before_loading_models(runtime_dependencies):
+def test_runtime_rejects_removed_reranker_before_loading_models(runtime_dependencies):
     deps = runtime_dependencies
-    with pytest.raises(ValueError, match="llm_caller"):
+    with pytest.raises(ValueError, match="Unknown reranker"):
         RagRuntime.load(reranker="llm")
     deps.database_factory.assert_not_called()
     deps.encoder_factory.assert_not_called()
@@ -337,7 +200,6 @@ def test_llm_runtime_requires_caller_before_loading_models(runtime_dependencies)
         ("llm", "absent", ValueError),
         ("none", "ranking", ValueError),
         ("cross_encoder", "invalid", TypeError),
-        ("llm", "invalid", TypeError),
     ],
 )
 def test_runtime_validates_selected_strategy_contract(reranker, strategy_kind, error):
@@ -360,9 +222,6 @@ def test_runtime_validates_selected_strategy_contract(reranker, strategy_kind, e
     [
         {"chunk_limit": 0},
         {"rerank_limit": 0},
-        {"llm_chunk_limit": 0},
-        {"llm_max_candidates": 1, "llm_supplement_limit": 2},
-        {"max_rounds": -1},
         {"evidence_rank_limit": 0},
         {"evidence_rank_limit": -1},
         {"evidence_rank_limit": 1.5},
@@ -374,13 +233,13 @@ def test_invalid_retrieval_options_are_rejected(options):
         RetrievalSettings(**options)
 
 
-@pytest.mark.parametrize("options", [{"chunk_limit": 1}, {"llm_chunk_limit": 1}])
 def test_service_validates_candidate_limits_against_fixed_file_cap(
-    runtime_dependencies, options
+    runtime_dependencies,
 ):
-    runtime = RagRuntime.load(file_limit=2)
+    runtime = RagRuntime.load(file_limit=4)
+    settings = RetrievalSettings(chunk_limit=3)
     with pytest.raises(ValueError, match="configured file_limit"):
-        RagService(runtime, RetrievalSettings(**options))
+        RagService(runtime, settings)
 
 
 def test_runtime_file_cap_is_fixed_and_used_for_every_request(runtime_dependencies):
@@ -864,7 +723,6 @@ def test_bundled_files_use_shared_settings(path, monkeypatch):
     assert settings.generation.model != "ignored"
     if path.name.startswith("evaluation"):
         assert settings.evaluation.cases == Path("examples/questions.jsonl")
-        assert settings.retrieval.llm_chunk_limit == 10
 
 
 def test_benchmark_uses_shared_generation_window(tmp_path):
@@ -883,16 +741,30 @@ def test_benchmark_uses_shared_generation_window(tmp_path):
     assert settings.generation.model == "local-model"
 
 
-def test_benchmark_restrictions_apply_only_to_batch_runs():
+@pytest.mark.parametrize("args", [[], ["Question?"]])
+def test_cli_rejects_removed_reranker(args):
     from rag_engine.cli import retrieve
 
-    flags = ["--config", "configs/linuxcnc.json", "--reranker", "llm"]
-    assert (
-        retrieve._parse_arguments(["Question?", *flags]).settings.retrieval.reranker
-        == "llm"
-    )
-    with pytest.raises(ValueError, match="Benchmarks support"):
-        retrieve.main(flags)
+    with pytest.raises(SystemExit):
+        retrieve._parse_arguments(
+            [*args, "--config", "configs/linuxcnc.json", "--reranker", "llm"]
+        )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "max_rounds",
+        "llm_chunk_limit",
+        "llm_pool_char_budget",
+        "llm_pool_chunk_chars",
+        "llm_max_candidates",
+        "llm_supplement_limit",
+    ],
+)
+def test_config_rejects_retired_search_options(field):
+    with pytest.raises(ValueError, match=field):
+        RetrievalSettings(**{field: 1})
 
 
 def test_index_metadata_paths_follow_file_and_cli_precedence(tmp_path, monkeypatch):

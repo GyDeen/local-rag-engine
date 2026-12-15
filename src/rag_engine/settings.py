@@ -57,7 +57,8 @@ def validate_evidence_rank_limit(value: int | None) -> None:
 
 
 # Evidence selection strategies accepted by retrieval.
-RERANKERS = ("none", "cross_encoder", "llm")
+Reranker = Literal["none", "cross_encoder"]
+RERANKERS = get_args(Reranker)
 
 # More files reduced retrieval quality in the evidence-budget experiment.
 DEFAULT_FILE_LIMIT = DEFAULT_RETRIEVAL["file_limit"]
