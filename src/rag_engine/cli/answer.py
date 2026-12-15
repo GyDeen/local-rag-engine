@@ -87,7 +87,7 @@ def _load_cached_answer(key: str) -> dict[str, Any] | None:
         record = json.loads(
             (DEFAULT_ANSWER_CACHE_DIR / f"{key}.json").read_text(encoding="utf-8")
         )
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
     if not isinstance(record, dict) or record.get("key") != key:
         return None
