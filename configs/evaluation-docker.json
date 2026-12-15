@@ -1,6 +1,5 @@
 {
   "retrieval": {
-    "llm_chunk_limit": 10,
     "evidence_char_budget": 6000
   },
   "generation": {

@@ -1,7 +1,6 @@
 {
   "retrieval": {
     "reranker": "none",
-    "llm_chunk_limit": 10,
     "evidence_char_budget": 6000
   },
   "evaluation": {

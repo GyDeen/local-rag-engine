@@ -19,13 +19,7 @@
     "rerank_limit": 25,
     "evidence_rank_limit": 3,
     "expansion_radius": null,
-    "evidence_char_budget": null,
-    "max_rounds": 2,
-    "llm_chunk_limit": null,
-    "llm_pool_char_budget": 24000,
-    "llm_pool_chunk_chars": 4000,
-    "llm_supplement_limit": 5,
-    "llm_max_candidates": 100
+    "evidence_char_budget": null
   },
   "generation": {
     "model": "qwen3:4b",
