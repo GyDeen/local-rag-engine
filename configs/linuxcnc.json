@@ -1,7 +1,8 @@
 {
   "index": {
     "max_chunk_tokens": null,
-    "docs_root": "data/processed/general-ingestion/linuxcnc/documents"
+    "docs_root": "data/processed/general-ingestion/linuxcnc/documents",
+    "manifest": "data/processed/general-ingestion/linuxcnc/debug/manifest.json"
   },
   "retrieval": {
     "database_path": "data/processed/general-ingestion/linuxcnc/index-profile",
@@ -13,6 +14,15 @@
     "dataset": "linuxcnc",
     "cases": "data/raw/benchmarks/linuxcnc/cases.jsonl",
     "output": "output/linuxcnc/retrieval/profile.json",
-    "k": 5
+    "k": 5,
+    "metrics": [],
+    "limit": null,
+    "seed": 42,
+    "retrieval_workers": 1,
+    "concurrent_requests": 1,
+    "warmup_requests": null,
+    "pack_prompt": false,
+    "generate": false,
+    "cosine": false
   }
 }

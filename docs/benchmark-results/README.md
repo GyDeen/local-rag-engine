@@ -1,10 +1,29 @@
 # Retrieval benchmark results
 
-**Previous results.** All measurements below predate the new index requirements. The [planned TechManualQA run](long-manuals/techmanualqa-token-budget.md) will use a fresh, token-budgeted index.
+The tables report retrieval quality before answer generation. Hit@1 measures the first suggestion. Hit@3 credits a relevant result anywhere in the first three distinct pages or articles. For NFCorpus, nDCG@10 also rewards placing more relevant studies higher.
 
-TechManualQA uses page-bounded chunks verified to fit the embedder. TechQA uses tokenizer-budgeted chunks with zero embedding truncation. Stage 1 retrieves candidate chunks. Stage 2 optionally reranks them or combines reranker and retrieval scores. Each Stage 2 input limit applies to the query and passage together.
+## Selected results
 
-**Model names.** MiniLM dense uses `sentence-transformers/all-MiniLM-L6-v2`. MiniLM CE uses `cross-encoder/ms-marco-MiniLM-L6-v2`. Qwen 0.6B denotes `Qwen3-Reranker-0.6B`, and Qwen 4B embedding runs use `Qwen3-Embedding-4B`.
+| Benchmark | Search space | Scored queries | Ranking | Hit@1 | Hit@3 | Comparison |
+|---|---|---:|---|---:|---:|---|
+| [TechQA Full](short-documents/current/techqa.md) | 28,481 articles | 160 | ModernBERT | **50.00%** | 63.75% | 11 more first-place hits than hybrid alone |
+| [TechQA Full](short-documents/current/techqa.md) | 28,481 articles | 160 | 75% hybrid blend | 45.63% | **70.00%** | 10 more top-three hits than ModernBERT alone |
+| [TechQA curated](short-documents/current/techqa.md) | 496 articles | 160 | 75% hybrid blend | **85.63%** | 90.63% | Three more first-place hits than hybrid on the same index |
+| [TechQA curated](short-documents/current/techqa.md) | 496 articles | 160 | Hybrid, 256-token index | 85.00% | **95.00%** | Highest top-three coverage across curated indexes |
+| [NFCorpus](short-documents/current/nfcorpus.md) | 3,633 studies | 323 | 50% hybrid blend | **48.92%** | **63.16%** | Project nDCG@10 rose from 0.3392 to 0.3499 over hybrid |
+| [PM209](long-manuals/current/pm209.md) | 2,003 OCR pages | 3,924 | ModernBERT | **70.49%** | **84.07%** | 67 more first-place hits than the 15% hybrid blend |
+
+[LinuxCNC](section-retrieval/current/linuxcnc.md) tied at 100% mean section recall@5 for both rankings on seven labelled questions. The separate [TechManualQA ablations](#manual-retrieval-ablations) use the earlier audited 594-question evaluation.
+
+Hybrid retrieval combines BGE-M3 and BM25 with reciprocal rank fusion. In the 512-token runs, ModernBERT scores the first 25 chunks. A blend percentage is the share of the final score assigned to hybrid retrieval. Each row describes one observed run. Selection on these questions makes these development comparisons.
+
+## Published benchmarks
+
+| Dataset | Published reference | Interpretation |
+|---|---|---|
+| NFCorpus | [BEIR, Table 2](https://arxiv.org/pdf/2104.08663#page=7) · BM25 0.325, BM25 + cross-encoder 0.350 | Using linear gains, the project blend scored 0.3490 nDCG@10. |
+| TechQA | [NAACL Industry, Table 3](https://aclanthology.org/2021.naacl-industry.23/) · BERT retriever 45.58% R@1 | Published ranking uses 50 candidates per query. The project searches the selected corpus end to end. |
+| PM209 | [MPMQA, Table 4](https://ojs.aaai.org/index.php/AAAI/article/view/26634) · URA 81.8% R@1 | Published scores are page-weighted within manuals. The project searches across manuals and averages over questions. |
 
 ## Corpus structure
 
@@ -16,17 +35,6 @@ TechManualQA uses page-bounded chunks verified to fit the embedder. TechQA uses 
 
 Lengths are median word counts per source before chunking, using word sequences from the local Markdown for 20 manuals and 496 curated support articles, and title plus abstract for 3,633 NFCorpus records. Topic overlap describes shared subject matter. These runs did not measure duplicate text or establish that overlap caused the reranking results.
 
-
-## Results by benchmark group
-
-Matched runs use BGE-M3 + BM25, followed by ModernBERT on the same top 25 candidates. Each arrow runs from Stage 1 to Stage 2. Hits count queries with a relevant page or document at the indicated depth.
-
-| Corpus group | Benchmark and scope | Hit@1 | Hit@3 | nDCG@10 |
-|---|---|---:|---:|---:|
-| Long manuals | TechManualQA · 594 queries, manual unknown | 408 (68.7%) → 495 (83.3%) | 525 (88.4%) → 561 (94.4%) | — |
-| Long manuals | PM209 · 3,925 queries, manual unknown | 2,133 (54.3%) → 2,768 (70.5%) | 2,903 (74.0%) → 3,326 (84.7%) | — |
-| Short documents | IBM TechQA · 160 queries, 496 articles | 136 (85.0%) → 114 (71.2%) | 152 (95.0%) → 144 (90.0%) | — |
-| Short documents | BEIR NFCorpus · 323 queries, 3,633 documents | 155 (48.0%) → 142 (44.0%) | 208 (64.4%) → 195 (60.4%) | 0.3430 → 0.3371 |
 
 ## Manual retrieval ablations
 
@@ -72,8 +80,8 @@ than the selected row, at a cost of six first-place hits.
   per-query min-max normalization. The runtime's optional blend uses sigmoid
   model scores and normalized RRF scores. At zero weight only CE ordering matters.
 - PM209 tested OCR text without a separate heading prefix. Its [sensitivity
-  analysis](long-manuals/current/pm209.md) covers possible manual overlap.
-  Both short-document datasets favoured hybrid search alone at ranks one and three.
+  analysis](long-manuals/legacy/pm209.md) covers possible manual overlap.
+  The latest short-document runs favour different blends by metric.
 - A warm 12-question CPU sample with eight threads and batches of eight measured
   median scoring time for 25 candidates. MiniLM with manual titles took 0.234 s,
   ModernBERT with headings 1.442 s, and DeBERTa with titles 13.561 s. These
@@ -86,7 +94,7 @@ than the selected row, at a cost of six first-place hits.
 | Corpus group | Benchmark | Current setups | Legacy setups |
 |---|---|---|---|
 | Long manuals | TechManualQA | [Current](long-manuals/current/techmanualqa.md) | [Legacy](long-manuals/legacy/techmanualqa.md) |
-| Long manuals | PM209 · held-out transfer | [Current](long-manuals/current/pm209.md) | — |
+| Long manuals | PM209 · held-out transfer | [Current](long-manuals/current/pm209.md) | [Legacy](long-manuals/legacy/pm209.md) |
 | Short documents | IBM TechQA | [Current](short-documents/current/techqa.md) | [Legacy](short-documents/legacy/techqa.md) |
-| Short documents | BEIR NFCorpus | [Current](short-documents/current/nfcorpus.md) | — |
-| Section retrieval | LinuxCNC | — | [Legacy](section-retrieval/legacy/linuxcnc.md) |
+| Short documents | BEIR NFCorpus | [Current](short-documents/current/nfcorpus.md) | [Legacy](short-documents/legacy/nfcorpus.md) |
+| Section retrieval | LinuxCNC | [Current](section-retrieval/current/linuxcnc.md) | [Legacy](section-retrieval/legacy/linuxcnc.md) |

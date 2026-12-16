@@ -1,10 +1,24 @@
 # BEIR NFCorpus · graded document retrieval
 
-The test split contains 323 queries and 3,633 documents. Each title and abstract forms one indexed document. BGE-M3 and BM25 each retrieved up to 50 documents for RRF. ModernBERT scored the top 25 using title and abstract text, a 512-token pair limit and 0% Stage 1 score weight.
+**Equal weighting of hybrid retrieval and ModernBERT achieved 0.3499 nDCG@10** across 323 test queries and 3,633 biomedical titles and abstracts. The project scorer gives exponentially more credit to higher relevance grades.
 
-| Ranking | Hit@1 | Hit@3 | nDCG@5 | nDCG@10 | Recall@5 | Recall@10 | Recall@25 | MRR@10 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Hybrid Stage 1 | 155/323 (48.0%) | 208/323 (64.4%) | 0.3714 | 0.3430 | 13.25% | 16.31% | 20.57% | 0.5658 |
-| Same 25 documents + ModernBERT | 142/323 (44.0%) | 195/323 (60.4%) | 0.3587 | 0.3371 | 12.65% | 16.38% | 20.57% | 0.5351 |
+| Hit@1 | Hit@3 | nDCG@5 | nDCG@10 | Recall@5 | Recall@10 | Recall@25 | MRR@10 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 158/323 (48.92%) | 204/323 (63.16%) | 0.3774 | 0.3499 | 13.46% | 16.67% | 19.96% | 0.5691 |
 
-Hit counts queries with at least one positively judged document in the first K. Recall averages the fraction of each query’s relevant documents retrieved. The saved runner uses exponential relevance gains for nDCG. ModernBERT lowered Hit@1 and Hit@3 by 13 queries each, while Recall@10 rose slightly. Recall@25 is identical because both rankings contain the same documents.
+The blend gained five first-place hits over hybrid alone and 17 over ModernBERT alone. Hybrid alone still had the highest Recall@25 (20.27%). Hit@1 asks whether the first study is relevant. Recall@25 measures the share of all relevant studies found. [Baseline runs](../legacy/nfcorpus.md)
+
+## Published reference · linear-gain nDCG@10
+
+| System | nDCG@10 |
+|---|---:|
+| BEIR BM25 | 0.325 |
+| Project hybrid retrieval | 0.3384 |
+| Project hybrid + ModernBERT blend | **0.3490** |
+| BEIR BM25 + cross-encoder | 0.350 |
+
+For this comparison we rescored the saved rankings using the relevance grade directly as the gain. The blend was about 0.024 above published BM25 and within 0.001 of the published reranked result. The runs used different retrieval pipelines. [BEIR, Table 2](https://arxiv.org/pdf/2104.08663#page=7)
+
+## Setup
+
+BGE-M3 and BM25 each retrieve up to 50 chunks from a 512-token index with zero overlap. ModernBERT scores the first 25 candidates without a heading prefix. The final score gives equal weight to normalized reciprocal rank fusion and the sigmoid reranker score. Documents count once at their first rank.

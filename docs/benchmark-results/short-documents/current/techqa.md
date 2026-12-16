@@ -1,66 +1,33 @@
 # IBM TechQA · support article retrieval
 
-| Benchmark and scope | Stage 1 retrieval and shortlist | Stage 2 change on the same shortlist | Effect on rank 1 | Effect on top 3 |
-|---|---|---|---|---|
-| TechQA · 496 articles | BGE-M3 + BM25, top 25 chunks | Add ModernBERT with section heading | 136 (85.0%) → 114 (71.2%) (−22) | 152 (95.0%) → 144 (90.0%) (−8) |
-| TechQA · 496 articles | MiniLM dense, 100 chunks → 5 articles | Fuse dense and Qwen 0.6B scores, 512-token input | 124 (77.5%) → 134 (83.8%) (+10) | Unreported |
-| TechQA · full corpus | MiniLM dense, 100 chunks → 5 articles | Rank by Qwen 0.6B alone, 512-token input | 63 (39.4%) → 71 (44.4%) (+8) | Unreported |
+On the full corpus, **ModernBERT ranked the correct article first for 80 of 160 questions**. Giving hybrid retrieval 75% of the final score raised the top-three count from 102 to 112, at a cost of seven first-place hits.
 
-All three comparisons use the same 160 answerable DEV questions with the gold article unknown. The full corpus and the curated corpus have different candidate populations. Recall counts distinct articles in ranked order. Stitched exact match checks the winning gold article’s evidence against the 158 nonempty reference answers. A dash marks an unavailable metric.
+## Full corpus · 28,481 articles
 
-## Curated 496 articles · token-aligned Markdown · BGE-M3 · no embedding truncation
+| Ranking objective | Final ranking | Hit@1 | Hit@3 | Recall@5 | MRR@10 |
+|---|---|---:|---:|---:|---:|
+| First result | ModernBERT | **50.00%** | 63.75% | 68.75% | 0.5817 |
+| Three suggestions | 75% hybrid + 25% ModernBERT | 45.63% | **70.00%** | **74.38%** | **0.5838** |
 
-The same articles were split with a 256-token budget measured using BGE-M3's tokenizer and zero token overlap. Both the chunk boundaries and the embedder differ from the MiniLM index.
+The two runs had identical sets of 25 candidate chunks for all 160 questions. The correct article appeared in 137 shortlists (85.63%). Reranking alone could recover at most 57 of the 80 first-place misses in the ModernBERT run.
 
-### Dense top 100 · up to two chunks per article · MiniLM CE fusion
+The [hybrid-only baseline](../legacy/techqa.md#colab--512-token-bge-m3-index) reached 43.13% Hit@1 and 67.50% Hit@3. ModernBERT added 11 first-place hits. The blend added four top-three hits.
 
-| Stage 1 retrieval and shortlist | Stage 2 reranking or fusion | Article Recall@1 | Recall@3 | Recall@5 | MRR@10 | Stitched exact match |
-|---|---|---:|---:| ---: | ---: | ---: |
-| Dense, 100 → 10 articles, up to two chunks each | Dense + MiniLM CE, best of two + equal reciprocal-rank fusion | 129/160 (80.6%) | — | — | — | 96/158 (60.8%) |
+## Curated corpus · 496 articles
 
-### Hybrid top 25 · Stage 1 alone and ModernBERT with section headings
+| Ranking objective | Chunk budget | Final ranking | Hit@1 | Hit@3 | Recall@5 | MRR@10 |
+|---|---:|---|---:|---:|---:|---:|
+| First result | 512 tokens | 75% hybrid + 25% ModernBERT | **85.63%** | 90.63% | 93.75% | 0.8892 |
+| Three suggestions | 256 tokens | Hybrid only | 85.00% | **95.00%** | **95.63%** | **0.8981** |
 
-The gold article was unknown. Hybrid search retrieved 50 chunks per retriever and fused their ranks. ModernBERT reranked the first 25 chunks with a 512-token pair cap and 0% Stage 1 score weight. Article ranks use the first occurrence of each distinct article. Two long queries were shortened to 384 query tokens for reranking.
+The first-place difference is one question. The index also changed between these runs. On the same 512-token index, hybrid alone reached 83.75% Hit@1 and 91.25% Hit@3. With the same 75% blend, expanding the corpus from 496 to 28,481 articles reduced Hit@1 by 40 percentage points.
 
-| Stage 1 retrieval | Stage 2 reranking | Article Recall@1 | Recall@3 | Recall@5 | Recall@10 | MRR@10 |
-|---|---|---:|---:|---:|---:|---:|
-| BGE-M3 + BM25, top 25 | None | 136/160 (85.0%) | 152/160 (95.0%) | 153/160 (95.6%) | 155/160 (96.9%) | 0.8981 |
-| Same hybrid top 25 | ModernBERT, section heading | 114/160 (71.2%) | 144/160 (90.0%) | 148/160 (92.5%) | 155/160 (96.9%) | 0.8087 |
+## Evaluation and published reference
 
-## Curated 496 articles · token-aligned Markdown · MiniLM embedder · no embedding truncation
+Both corpora use the same 310 DEV questions. Article metrics cover the 160 with a gold article. Each article counts once at its first appearance. The 150 unanswerable questions have no gold article. These scores measure retrieval. IBM’s official QA leaderboard scores answer spans and abstention. [IBM TechQA, §5](https://aclanthology.org/2020.acl-main.117/)
 
-Chunks fit the 256-token embedding window with zero token overlap. The five-article comparison uses exact cosine. The separate ten-article CE runs use best-of-two chunk selection and equal reciprocal-rank fusion. The hybrid runs take 100 candidates per retriever before reciprocal-rank fusion with constant 60. Qwen's token cap covers the complete prompt.
+BGE-M3 and BM25 each return up to 50 chunks. Reciprocal rank fusion (RRF) orders the candidates. The 512-token runs use zero overlap and pass the first 25 chunks to ModernBERT without a heading prefix. The blend combines normalized RRF scores and sigmoid reranker scores.
 
-| Stage 1 retrieval and shortlist | Stage 2 reranking or fusion | Article Recall@1 | Recall@3 | Recall@5 | MRR@10 | Stitched exact match |
-|---|---|---:|---:| ---: | ---: | ---: |
-| 100 → 5 articles, one chunk each | None | 124/160 (77.5%) | — | — | 0.8450 | 97/158 (61.4%) |
-| 100 → 5 articles, one chunk each | MiniLM CE, 512 tokens | 118/160 (73.8%) | — | — | 0.8116 | 94/158 (59.5%) |
-| 100 → 5 articles, one chunk each | Dense + MiniLM CE, min-max | 129/160 (80.6%) | — | — | 0.8646 | 101/158 (63.9%) |
-| 100 → 5 articles, one chunk each | Qwen 0.6B, 256 tokens | 120/160 (75.0%) | — | — | 0.8315 | 97/158 (61.4%) |
-| 100 → 5 articles, one chunk each | Qwen 0.6B, 512 tokens | 130/160 (81.2%) | — | — | 0.8716 | 102/158 (64.6%) |
-| 100 → 5 articles, one chunk each | Dense + Qwen 0.6B, 256 tokens, min-max | 129/160 (80.6%) | — | — | 0.8658 | 100/158 (63.3%) |
-| 100 → 5 articles, one chunk each | Dense + Qwen 0.6B, 512 tokens, min-max | **134/160 (83.8%)** | — | — | 0.8859 | **105/158 (66.5%)** |
-| 100 → 5 articles, one chunk each | Dense + MiniLM CE + Qwen 0.6B, 256 tokens, z-score | 127/160 (79.4%) | — | — | 0.8575 | 99/158 (62.7%) |
-| 100 → 5 articles, one chunk each | Dense + MiniLM CE + Qwen 0.6B, 512 tokens, z-score or min-max | 133/160 (83.1%) | — | — | 0.8786 | 103/158 (65.2%) |
-| 100 (62.5%) → 5 (3.1%) articles, one chunk each | Z-score cascade, 512-token Qwen on 46 of 160 queries | 133/160 (83.1%) | — | — | 0.8781 | 103/158 (65.2%) |
-| 50 or 100 → 10 articles, up to two chunks each | Dense + MiniLM CE, best of two | 126/160 (78.8%) | — | — | — | 102/158 (64.6%) |
-| 50 → 10 articles, up to two chunks each | Dense + GTE ModernBERT reranker, best of two | 120/160 (75.0%) | — | — | — | 97/158 (61.4%) |
-| 50 → 10 articles, up to two chunks each | Dense + Mixedbread DeBERTa reranker, best of two | 124/160 (77.5%) | — | — | — | 94/158 (59.5%) |
-| BM25 + Dense → 10 articles, up to two chunks each | None (RRF order) | 134/160 (83.8%) | — | — | 0.8766 | 100/158 (63.3%) |
-| BM25 + Dense → 10 articles, up to two chunks each | Stage 1 + MiniLM CE, min-max | 129/160 (80.6%) | — | — | 0.8616 | 103/158 (65.2%) |
-| BM25 + Dense → 10 articles, up to two chunks each | Stage 1 + MiniLM CE + gated 512-token Qwen, z-score | 133/160 (83.1%) | — | — | 0.8749 | 105/158 (66.5%) |
+The published BERT document retriever scored 45.58% R@1 and 58.23% R@5 on question-specific lists of 50 Technotes. Our engine searches the entire selected corpus. The candidate pools differ, so the published scores provide context only. [Technical Question Answering across Tasks and Domains, Table 3 and §4](https://aclanthology.org/2021.naacl-industry.23/)
 
-The larger CE runs used `gte-reranker-modernbert-base` and `mixedbread-ai/mxbai-rerank-base-v1`, each with a 512-token pair cap.
-
-## Full corpus · token-aligned Markdown · MiniLM embedder · no embedding truncation
-
-Each chunk fits the 256-token embedding window, with zero token overlap. Stage 1 retrieves 100 chunks by exact cosine. For unknown articles the shortlist keeps one chunk per article across five articles. For a supplied article it keeps up to five chunks from that article. Stage 2 uses a 512-token input cap and equal-weight min-max scores for fusion. Some Qwen prompts still exceed 512 tokens.
-
-| Gold article | Metric | Dense | MiniLM CE | Qwen 0.6B | Dense + MiniLM CE | Dense + Qwen 0.6B |
-|---|---|---:|---:|---:|---:|---:|
-| Unknown | Article Recall@1 | 63/160 (39.4%) | 68/160 (42.5%) | **71/160 (44.4%)** | 70/160 (43.8%) | 65/160 (40.6%) |
-| Unknown | Article Recall@3 | — | — | — | — | — |
-| Unknown | Article Recall@5 | — | — | — | — | — |
-| Unknown | Article MRR@10 | — | — | — | — | — |
-| Unknown | Stitched exact match | 48/158 (30.4%) | 54/158 (34.2%) | **57/158 (36.1%)** | 54/158 (34.2%) | 53/158 (33.5%) |
-| Supplied | Stitched exact match | 119/158 (75.3%) | **121/158 (76.6%)** | 119/158 (75.3%) | **121/158 (76.6%)** | 120/158 (75.9%) |
+[Earlier runs and baselines](../legacy/techqa.md)

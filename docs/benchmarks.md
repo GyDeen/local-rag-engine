@@ -1,6 +1,6 @@
 # Public data benchmarks through the application
 
-TechManualQA searches for a page inside long, product-focused manuals. IBM TechQA and BEIR NFCorpus search across shorter documents whose topics can overlap. TechQA labels a support article for each answerable question. NFCorpus can grade multiple studies as relevant to one query. See the [corpus comparison and results](benchmark-results/README.md#corpus-structure). NFCorpus uses BEIR’s corpus, queries and relevance judgments with a separate ranking evaluator.
+TechManualQA searches for a page inside long, product-focused manuals. IBM TechQA and BEIR NFCorpus search across shorter documents whose topics can overlap. TechQA labels a support article for each answerable question. NFCorpus can grade multiple studies as relevant to one query. See the [corpus comparison and results](benchmark-results/README.md#corpus-structure). NFCorpus uses the same retrieval CLI with BEIR’s test queries and graded relevance judgments.
 
 For the application benchmarks below, each row of `cases.jsonl` supplies a `question` to `RagService.retrieve_question()`. Optional generation receives that question and the
 retrieved evidence. Expected answers, manual identities,
@@ -41,11 +41,52 @@ and [latency testing](https://linuxcnc.org/docs/2.9/html/install/latency-test.ht
 
 ## Run an experiment from one JSON file
 
-Use [LinuxCNC](../configs/linuxcnc.json) for a small test or
-[TechManualQA](../configs/techmanualqa.json) for the full manual experiment.
 Run from the repository root. Relative paths use the working directory.
-The TechManualQA profile expects the existing `techmanualqa-full` corpus.
-For a new acquisition, set the paths to match the directories you prepared.
+Each configuration selects its own index and report destination.
+
+| Configuration | Corpus | Questions | Ranking unit |
+| --- | --- | ---: | --- |
+| [LinuxCNC](../configs/linuxcnc.json) | 2 documents | 10 | Section |
+| [Makita](../configs/makita.json) | 1 manual | 35 | Page |
+| [Three shortest manuals](../configs/techmanualqa-three-shortest.json) | 3 manuals | 105 | Page |
+| [TechManualQA](../configs/techmanualqa.json) | 20 manuals | 700 | Page |
+| [TechQA](../configs/techqa.json) | 28,481 articles | 310 DEV | Article |
+| [TechQA curated](../configs/techqa-496.json) | 496 articles | 310 DEV | Article |
+| [PM209](../configs/pm209.json) | 2,003 OCR pages | 3,924 | Page file |
+| [NFCorpus](../configs/nfcorpus.json) | 3,633 documents | 323 | Graded document |
+
+### Prepare a dataset once
+
+For TechQA, after downloading the raw dataset above, run the following commands.
+The second command selects the DEV split for both configurations and copies
+the [fixed article list](../src/rag_eval/benchmarks/techqa-496.txt) into a separate corpus.
+The 160 answerable DEV cases have article labels. The other 150 test abstention.
+Training questions are excluded.
+
+```bash
+python -m rag_engine.cli.ingest data/raw/benchmarks/techqa/documents \
+  --output data/processed/general-ingestion/techqa \
+  --sources data/raw/benchmarks/techqa/sources.json
+python -m rag_eval.benchmarks.prepare techqa-dev
+```
+
+For PM209, place `PM209.zip` in `data/raw/benchmarks/pm209/`. Run
+`python -m rag_eval.benchmarks.pm209` to extract the OCR pages, then
+`python -m rag_eval.benchmarks.prepare pm209-test`. One release question has
+empty text. Its ID is recorded in `data/processed/benchmarks/pm209-test/empty-questions.json`.
+Historical reports counting all 3,925 rows use a different denominator.
+
+For NFCorpus, place the BEIR files `corpus.jsonl`, `queries.jsonl` and
+`qrels/test.tsv` in `data/raw/benchmarks/nfcorpus/`. Run
+`python -m rag_eval.benchmarks.prepare nfcorpus-test`. The index receives
+only titles and abstracts. Relevance grades are used only for scoring.
+This dataset has no reference answers.
+
+For the manual configurations, use the prepared `techmanualqa-full`, `makita`
+or `techmanualqa-three-shortest` folders under `data/raw/benchmarks/` and
+`data/processed/general-ingestion/`. For a new acquisition, set the paths
+in the JSON file to match the prepared folders. The three-manual subset uses
+`lg_home_theater.pdf`, `makita_drill.pdf` and `omron_monitor.pdf`.
 
 After acquiring LinuxCNC, ingest its source documents once into a fresh directory.
 
@@ -74,8 +115,10 @@ python -m rag_engine.cli.retrieve --config "$profile" \
   --no-hybrid-search --output output/linuxcnc/retrieval/dense.json
 ```
 
-The file stays unchanged. Each benchmark report records the effective settings
-and case IDs. Choose a fresh output path for each run. The CLI refuses to
+The file stays unchanged. Reports record case IDs, the benchmark controls
+and the retrieval settings used by the run. They omit index construction,
+standalone judging and disabled reranker settings. Prompt packing records the
+model and context length. Generation also records the host. Choose a fresh output path for each run. The CLI refuses to
 overwrite an existing benchmark report. Use `--case-limit 10 --seed 42` for
 a reproducible sample or `--cases` to supply a different JSONL file.
 
@@ -83,7 +126,7 @@ a reproducible sample or `--cases` to supply a different JSONL file.
 | --- | --- |
 | `index` | Source documents, optional manifest, metadata files (`metadata` and `metadata_fields`), token cap and overlap. Required only for index creation. |
 | `retrieval` | Existing database, collection, embedder, reranker, metadata prefix, weight, file limit, hybrid search, candidate depth, shortlist size and evidence expansion. |
-| `generation` | Model, host and context length for answering and LLM reranking. |
+| `generation` | Model, host and context length for answering. |
 | `evaluation` | Question cases, reference answers and judges for answer evaluation. |
 | `benchmark` | Dataset name, case file, output, cutoff, sampling, concurrency and optional answer scoring. Only the evaluator reads the cases. |
 
@@ -104,8 +147,8 @@ resolve retrieval settings in this order, from highest to lowest priority.
 
 Select the file with `--config` or export `RAG_CONFIG` in your shell.
 The explicit path wins when both are provided. The CLI requires one of them
-even if you specify individual flags. Benchmarks support `none` and
-`cross_encoder`. Single questions also support `llm`. HTTP deployments read
+even if you specify individual flags. Retrieval supports `none` and
+`cross_encoder` for both single questions and benchmarks. HTTP deployments read
 `RAG_CONFIG` at startup. CLI overrides apply only to the command that received them.
 
 For answer judging, use [evaluation.json](../configs/evaluation.json). Choose either `evaluation` or `benchmark` in a file. Both share the same retrieval and generation settings.
@@ -155,15 +198,40 @@ Changing the embedder, source documents or chunking requires a fresh index.
 Check the tokenizer budget before
 changing reranker models. See [previous results](benchmark-results/README.md).
 
-Set `benchmark.limit` and `seed` for a reproducible sample. To measure throughput,
-set `concurrent_requests` to 4 and compare `retrieval_workers` of 1 and 4.
-Retrieval timing includes queue time and excludes warmup and scoring.
-The retrieval CLI rejects generation settings that would start a model.
-For generation, use `python -m rag_engine.cli.answer --config "$profile"`
-with `benchmark.generate` set to `true`. Set the Ollama model, host and context length under `generation`. Enable `benchmark.cosine` for similarity scoring. Generation requires one worker
-and one concurrent request.
+### Benchmark controls
+
+All dataset files list every field in `benchmark`. The `index` section lets
+you build the collection from the same file. A benchmark opens that existing
+collection and never reads the source documents.
+
+| Field | Effect |
+| --- | --- |
+| `dataset`, `cases`, `output` | Label the report, select the input JSONL and choose a new output file. |
+| `k`, `metrics` | Set the coverage cutoff and optional ranking metrics. LinuxCNC uses an empty list because its references identify sections. |
+| `limit`, `seed` | Use `null` to run every case. Set a smaller limit to sample reproducibly. |
+| `retrieval_workers`, `concurrent_requests` | Set worker count and maximum in-flight requests. Both must be 1 for generation. |
+| `warmup_requests` | For retrieval timing, `null` warms up one batch, `0` skips warmup and a positive value requests that many cases, capped at the sample size. Warmup is excluded from scores and timing. |
+| `pack_prompt` | Fit evidence into the generation context window without calling the model. Generation always packs the prompt. |
+| `generate`, `cosine` | Generate cited answers and optionally compare them with reference answers using the retrieval embedder. Cosine scoring requires generation. |
+
+For a retrieval run, use `python -m rag_engine.cli.retrieve --config "$profile"`.
+Override warmup for one run with `--warmup-requests 0`. Retrieval timing includes queue time and excludes scoring.
+
+For an answer benchmark, change `benchmark.generate` to `true`, select a fresh
+`benchmark.output` and run `python -m rag_engine.cli.answer --config "$profile"`.
+The model, host and context length come from [default.json](../configs/default.json)
+unless you supply a `generation` section. Use `null` or `0` for warmup.
 
 ## Read the results
+
+For document labels, `summary.source_metrics` ranks each source once, at its
+first appearance in the ranked chunks. `Hit@k` measures whether any relevant
+source appears, `SourceRecall@k` measures the fraction of relevant sources found,
+and `SourceMRR@k` uses the reciprocal rank of the first hit. NFCorpus also reports
+`nDCG@k` with exponential gains. Cases without positive references are excluded
+from those means. The separate `gold_source_recall` uses the first k chunks,
+where repeated sources consume positions. The new indexes use token-budgeted
+chunks, so compare runs built with the same configuration.
 
 Each case saves the complete application result: question, retrieval metadata,
 exact evidence text, original source and PDF pages, and optional cited answer.
