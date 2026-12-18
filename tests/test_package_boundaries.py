@@ -46,8 +46,10 @@ def test_engine_and_runtime_do_not_depend_on_application_adapters(layer):
             ), f"{path.relative_to(SOURCE_ROOT)} imports forbidden dependency {module}"
 
 
-def test_rag_engine_does_not_depend_on_offline_evaluation():
+def test_only_batch_cli_can_import_offline_evaluation():
     for path in (SOURCE_ROOT / "rag_engine").rglob("*.py"):
+        if path == SOURCE_ROOT / "rag_engine/cli/batch.py":
+            continue
         for module in _imported_modules(path):
             assert (
                 module.partition(".")[0] != "rag_eval"
@@ -62,9 +64,7 @@ def test_rag_engine_does_not_depend_on_offline_evaluation():
         "rag_engine.cli.retrieve",
         "rag_engine.cli.answer",
         "rag_engine.cli.ingest",
-        "rag_eval.run_all",
         "rag_eval.benchmarks.prepare",
-        "rag_eval.benchmarks.run",
     ],
 )
 def test_cli_entry_points_provide_help_without_http_or_model_startup(module):

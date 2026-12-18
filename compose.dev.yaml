@@ -2,7 +2,7 @@
 # generation model is expected on the host rather than in a container.
 #
 #   ollama serve                       # on the host, then: ollama pull qwen3:4b
-#   docker compose -f compose.dev.yaml run --rm dev python -m rag_engine.cli.index
+#   docker compose -f compose.dev.yaml run --rm dev python -m rag_engine.cli.index --config configs/default.json
 #   docker compose -f compose.dev.yaml up -d dev  # http://localhost:8000/docs
 #
 # For the shipped stack, use compose.yaml instead.
@@ -25,13 +25,15 @@ services:
       RAG_RETRIEVAL_ONLY: "${RAG_RETRIEVAL_ONLY:-0}"
       RAG_RETRIEVAL_CONCURRENCY: "${RAG_RETRIEVAL_CONCURRENCY:-1}"
       RAG_RETRIEVAL_QUEUE_SIZE: "${RAG_RETRIEVAL_QUEUE_SIZE:-32}"
-      RAG_DOCS_ROOT: "${RAG_DOCS_ROOT:-}"
+      RAG_CONFIG: "${RAG_CONFIG:-}"
       RAG_DATABASE_PATH: "${RAG_DATABASE_PATH:-}"
       RAG_COLLECTION: "${RAG_COLLECTION:-}"
       RAG_EMBEDDING_MODEL: "${RAG_EMBEDDING_MODEL:-}"
       RAG_RERANKER: "${RAG_RERANKER:-}"
       RAG_CROSS_ENCODER_MODEL: "${RAG_CROSS_ENCODER_MODEL:-}"
-      RAG_RERANK_METADATA: "${RAG_RERANK_METADATA:-none}"
+      RAG_DENSE_WEIGHT: "${RAG_DENSE_WEIGHT:-}"
+      RAG_RERANK_METADATA: "${RAG_RERANK_METADATA:-section}"
+      RAG_RERANK_LIMIT: "${RAG_RERANK_LIMIT:-25}"
       RAG_EVIDENCE_RANK_LIMIT: "${RAG_EVIDENCE_RANK_LIMIT:-}"
       RAG_GENERATION_CONCURRENCY: "${RAG_GENERATION_CONCURRENCY:-2}"
       RAG_GENERATION_QUEUE_SIZE: "${RAG_GENERATION_QUEUE_SIZE:-32}"

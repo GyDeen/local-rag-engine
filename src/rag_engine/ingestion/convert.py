@@ -143,22 +143,3 @@ def ingest_documents(
         else:
             destination.rename(output)
     return manifest
-
-
-def attach_provenance(chunks: list, manifest_path: Path) -> None:
-    """Attach original source and overlapping PDF pages before vector storage."""
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    for chunk in chunks:
-        source = manifest["documents"][chunk.document_id]
-        chunk.metadata.update(
-            source_document=source["source"], source_location=source["location"]
-        )
-        pages = sorted(
-            {
-                span["page"]
-                for span in source["page_spans"]
-                if span["start"] < chunk.end_offset and span["end"] > chunk.start_offset
-            }
-        )
-        if pages:
-            chunk.metadata["source_pages"] = pages

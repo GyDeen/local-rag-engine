@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
-from rag_engine.exceptions import ModelResponseError, RerankResponseError
+from rag_engine.exceptions import ModelResponseError
 from rag_engine.logging_config import configure_logging
 
 from .backend import (
@@ -75,9 +75,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
     @application.exception_handler(ServiceUnavailableError)
     async def unavailable(request: Request, error: Exception) -> JSONResponse:
         logger.warning("Request failed: %s", type(error).__name__, exc_info=True)
-        status = (
-            502 if isinstance(error, (ModelResponseError, RerankResponseError)) else 503
-        )
+        status = 502 if isinstance(error, ModelResponseError) else 503
         return JSONResponse(
             {"detail": getattr(error, "public_message", str(error))},
             status_code=status,
@@ -135,7 +133,7 @@ def create_app(backend_factory: BackendFactory | None = None) -> FastAPI:
         },
     )
     async def retrieve(request: QuestionRequest) -> RetrieveResponse:
-        """Return stitched documentation for the caller's answer generator."""
+        """Return expanded evidence for the caller's answer generator."""
         result = await running_backend().ask(
             request.question,
             generate=False,

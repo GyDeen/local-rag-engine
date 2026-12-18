@@ -7,18 +7,19 @@ from types import ModuleType
 import pytest
 
 from rag_engine.cli import answer as answer_alarm
-from rag_engine.engine.rerank.candidate import RerankCandidate
+from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
+from rag_engine.runtime import resources, service
 
 
 def test_cli_reuses_answer_and_invalidates_changed_inputs(
     tmp_path, monkeypatch, capsys
 ):
-    docs_root = tmp_path / "docs"
-    docs_root.mkdir()
-    document = docs_root / "manual.md"
-    document.write_text("Reset the alarm.")
+    index_root = tmp_path / "db"
+    index_root.mkdir()
+    index_file = index_root / "chroma.sqlite3"
+    index_file.write_bytes(b"first index")
     cache_dir = tmp_path / "answer_cache"
     question = "How do I reset the worker?"
     chunk = Chunk(
@@ -29,12 +30,13 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
         section="Reset",
         start_offset=0,
         end_offset=16,
+        text="Reset the alarm.",
+        token_count=5,
         metadata={},
     )
     retrieval = RetrievalResult(
-        evidence=[RerankCandidate(chunk=chunk, text="Reset the alarm.")],
+        evidence=[Evidence(chunk, chunk.text)],
         strategy="none",
-        stop_reason="strategy_selected",
     )
     operations = {"database": 0, "retrieval": 0, "llm": 0}
 
@@ -59,15 +61,16 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
     sentence_transformers = ModuleType("sentence_transformers")
     sentence_transformers.SentenceTransformer = lambda _model: object()
     monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
-    monkeypatch.setattr(answer_alarm, "open_database", open_database)
-    monkeypatch.setattr(answer_alarm, "retrieve_evidence", retrieve_evidence)
+    monkeypatch.setattr(resources, "open_database", open_database)
+    monkeypatch.setattr(service, "retrieve_evidence", retrieve_evidence)
     monkeypatch.setattr(answer_alarm, "call_ollama_llm", call_ollama_llm)
-    monkeypatch.setattr(answer_alarm, "DEFAULT_DOCS_ROOT", docs_root, raising=False)
     monkeypatch.setattr(
         answer_alarm, "DEFAULT_ANSWER_CACHE_DIR", cache_dir, raising=False
     )
     args = [
         question,
+        "--config",
+        "configs/default.json",
         "--database-path",
         str(tmp_path / "db"),
         "--reranker",
@@ -96,7 +99,7 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
     capsys.readouterr()
     assert operations["llm"] == 3
 
-    document.write_text("Updated reset procedure.")
+    index_file.write_bytes(b"updated index")
     assert answer_alarm.main(args) == 0
     capsys.readouterr()
     assert operations["llm"] == 4
@@ -125,9 +128,9 @@ def _make_fresh_harness(tmp_path, monkeypatch):
 
     from rag_engine.cli import answer as answer_module
 
-    docs_root = tmp_path / "docs"
-    docs_root.mkdir()
-    (docs_root / "manual.md").write_text("Reset the alarm.")
+    index_root = tmp_path / "db"
+    index_root.mkdir()
+    (index_root / "chroma.sqlite3").write_bytes(b"first index")
     cache_dir = tmp_path / "answer_cache"
     question = "How do I reset the worker?"
     chunk = Chunk(
@@ -138,12 +141,13 @@ def _make_fresh_harness(tmp_path, monkeypatch):
         section="Reset",
         start_offset=0,
         end_offset=16,
+        text="Reset the alarm.",
+        token_count=5,
         metadata={},
     )
     retrieval = RetrievalResult(
-        evidence=[RerankCandidate(chunk=chunk, text="Reset the alarm.")],
+        evidence=[Evidence(chunk, chunk.text)],
         strategy="none",
-        stop_reason="strategy_selected",
     )
     operations = {"llm": 0}
 
@@ -166,15 +170,16 @@ def _make_fresh_harness(tmp_path, monkeypatch):
     sentence_transformers = ModuleType("sentence_transformers")
     sentence_transformers.SentenceTransformer = lambda _model: object()
     monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
-    monkeypatch.setattr(answer_module, "open_database", open_database)
-    monkeypatch.setattr(answer_module, "retrieve_evidence", retrieve_evidence)
+    monkeypatch.setattr(resources, "open_database", open_database)
+    monkeypatch.setattr(service, "retrieve_evidence", retrieve_evidence)
     monkeypatch.setattr(answer_module, "call_ollama_llm", call_ollama_llm)
-    monkeypatch.setattr(answer_module, "DEFAULT_DOCS_ROOT", docs_root, raising=False)
     monkeypatch.setattr(
         answer_module, "DEFAULT_ANSWER_CACHE_DIR", cache_dir, raising=False
     )
     args = [
         question,
+        "--config",
+        "configs/default.json",
         "--database-path",
         str(tmp_path / "db"),
         "--reranker",
@@ -254,3 +259,38 @@ def test_incomplete_cached_answer_is_regenerated(
     assert answer_module.main(args) == 0
     assert json.loads(capsys.readouterr().out) == regenerated
     assert operations["llm"] == 2
+
+
+def test_cache_key_tracks_shortlist_and_section_prefix(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
+
+    def key(*flags):
+        args = answer_alarm._parse_arguments(
+            ["Question?", "--database-path", str(tmp_path), *flags]
+        )
+        return answer_alarm._answer_cache_key(args)
+
+    original = key()
+    monkeypatch.setenv("RAG_RERANK_METADATA", "none")
+    assert key() == original
+    assert key("--rerank-metadata", "none") != original
+    assert key("--rerank-limit", "7") != original
+
+
+def test_profile_cache_tracks_retrieval_and_ignores_benchmark_labels(
+    tmp_path, monkeypatch, capsys
+):
+    module, args, operations, _ = _make_fresh_harness(tmp_path, monkeypatch)
+    path = tmp_path / "profile.json"
+    profile = {"retrieval": {"database_path": str(tmp_path / "db"), "reranker": "none"}}
+    for limit, expected in [(7, 1), (7, 1), (9, 2)]:
+        profile["retrieval"]["rerank_limit"] = limit
+        path.write_text(json.dumps(profile))
+        assert module.main([args[0], "--config", str(path)]) == 0
+        capsys.readouterr()
+        assert operations["llm"] == expected
+        profile["benchmark"] = {
+            "dataset": "unused",
+            "output": "unused.json",
+            "cases": "unused.jsonl",
+        }

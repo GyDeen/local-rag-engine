@@ -34,12 +34,6 @@ class ModelResponseError(GenerationError, ValueError):
     public_message = "The model returned an invalid response, please retry"
 
 
-class RerankResponseError(RerankingError, ValueError):
-    """The reranking model exhausted its invalid-response correction attempts."""
-
-    public_message = "The ranking model returned an invalid response; please retry"
-
-
 class IndexingError(RagError):
     """Index construction failed; the destination may be incomplete."""
 

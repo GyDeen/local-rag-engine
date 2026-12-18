@@ -20,7 +20,7 @@ from rag_engine.engine.llm import llm_callers
 from rag_engine.engine.llm.answer_validation import extract_json_object
 from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
 from rag_engine.engine.vector_store import backends
-from rag_engine.engine.vector_store.Chroma_API import ChromaVectorDatabase
+from rag_engine.engine.vector_store.Chroma_API import ChromaDatabaseAdapter
 from rag_engine.engine.vector_store.create_database import create_database
 from rag_engine.exceptions import (
     DatabaseError,
@@ -28,7 +28,6 @@ from rag_engine.exceptions import (
     IndexingError,
     ModelResponseError,
     RerankingError,
-    RerankResponseError,
     RetrievalError,
     ServiceBusyError,
     SourceDocumentError,
@@ -57,7 +56,6 @@ def recorded_logs(monkeypatch, caplog):
         (SourceDocumentError("private document path"), 503),
         (DatabaseError("private index path"), 503),
         (ModelResponseError("private model output"), 502),
-        (RerankResponseError("private model output"), 502),
         (KeyError("private programming error"), 500),
     ],
 )
@@ -108,7 +106,7 @@ def test_retrieval_timeout_has_a_typed_cause_and_does_not_search():
     with pytest.raises(RetrievalError) as caught:
         retrieve_candidate_chunks("Worker fault", embedder, database)
     assert caught.value.__cause__ is cause
-    database.similarity_search.assert_not_called()
+    database.search.assert_not_called()
 
 
 def test_database_driver_failure_has_a_typed_cause():
@@ -120,7 +118,7 @@ def test_database_driver_failure_has_a_typed_cause():
     from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 
     with pytest.raises(DatabaseError) as caught:
-        ChromaVectorDatabase(client).similarity_search([1.0], SearchFilters())
+        ChromaDatabaseAdapter(client).search([1.0], SearchFilters())
     assert caught.value.__cause__ is cause
 
 
@@ -224,7 +222,12 @@ def test_cli_failure_exits_nonzero_without_success_output(tmp_path):
             sys.executable,
             "-m",
             "rag_engine.cli.retrieve",
+            "--config",
+            "configs/linuxcnc.json",
+            "--cases",
             str(tmp_path / "missing.json"),
+            "--output",
+            str(tmp_path / "result.json"),
         ],
         env={"PATH": str(Path(sys.executable).parent), "PYTHONPATH": "src"},
         capture_output=True,

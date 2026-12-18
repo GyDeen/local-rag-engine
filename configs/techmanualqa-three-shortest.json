@@ -1,0 +1,41 @@
+{
+  "index": {
+    "docs_root": "data/processed/general-ingestion/techmanualqa-three-shortest/documents",
+    "manifest": "data/processed/general-ingestion/techmanualqa-three-shortest/debug/manifest.json",
+    "max_chunk_tokens": 512,
+    "overlap_tokens": 0
+  },
+  "retrieval": {
+    "database_path": "data/processed/general-ingestion/techmanualqa-three-shortest/index-token-512",
+    "collection": "benchmark",
+    "embedding_model": "BAAI/bge-m3",
+    "reranker": "cross_encoder",
+    "cross_encoder_model": "Alibaba-NLP/gte-reranker-modernbert-base",
+    "rerank_metadata": "section",
+    "dense_weight": 0.0,
+    "hybrid_search": true,
+    "chunk_limit": 50,
+    "rerank_limit": 25,
+    "evidence_rank_limit": 3,
+    "expansion_radius": 1
+  },
+  "benchmark": {
+    "dataset": "techmanualqa-three-shortest",
+    "cases": "data/raw/benchmarks/techmanualqa-three-shortest/cases.jsonl",
+    "output": "output/techmanualqa-three-shortest/token-budget-512/retrieval.json",
+    "k": 3,
+    "metrics": [
+      "Page@1",
+      "Recall@3",
+      "Recall@5",
+      "MRR@10"
+    ],
+    "limit": null,
+    "seed": 42,
+    "retrieval_workers": 1,
+    "concurrent_requests": 1,
+    "pack_prompt": false,
+    "generate": false,
+    "cosine": false
+  }
+}

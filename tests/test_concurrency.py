@@ -14,10 +14,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rag_engine.engine.llm import llm_callers
-from rag_engine.engine.rerank.candidate import RerankCandidate
+from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
-from rag_engine.runtime import RagRuntime, RagService, RetrievalOptions
+from rag_engine.exceptions import RetrievalError
+from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings
 from rag_engine.runtime.service import question_result
 from rag_engine.serving import answers as question_answers
 from rag_engine.serving.app import create_app
@@ -31,6 +32,7 @@ from rag_engine.serving.concurrency import (
 )
 from rag_engine.serving.concurrency import backend as backend_module
 from rag_engine.serving.models import RetrieveResponse
+from rag_engine.serving.warmup import WARMUP_QUERIES
 
 HTTP_ENV = {"versions": {"core": "1.11.0"}, "locale": "en-US"}
 
@@ -73,8 +75,8 @@ def test_retrieval_endpoint_reuses_runtime_and_never_generates(
         assert (
             client.post("/api/v1/retrieve", json={"code": "unknown"}).status_code == 422
         )
-        runtime.database.similarity_search.return_value = []
-        runtime.database.similarity_search.side_effect = None
+        runtime.database.search.return_value = []
+        runtime.database.search.side_effect = None
         assert (
             client.post(
                 "/api/v1/retrieve", json={"question": "Which procedure documents a"}
@@ -98,6 +100,8 @@ def test_http_retrieval_runs_four_workers_and_rejects_overflow(
         release = threading.Event()
 
         def retrieve(question, *, filters=None):
+            if question in WARMUP_QUERIES:
+                return service.ask(question)
             code = question.split()[-1]
             loop.call_soon_threadsafe(entered[code].set)
             if not release.wait(5):
@@ -140,20 +144,18 @@ def test_http_retrieval_runs_four_workers_and_rejects_overflow(
     asyncio.run(scenario())
 
 
-def test_retrieval_response_keeps_stitched_text_and_every_source_id(runtime_service):
+def test_retrieval_response_keeps_text_and_source_id(runtime_service):
     runtime, _ = runtime_service
-    chunk = runtime.database.similarity_search(query_embedding=[0])[0]
+    chunk = runtime.database.search(query=[0])[0]
     chunk.metadata["source_pages"] = [3, 4]
-    candidate = RerankCandidate(
-        chunk, "First passage. Second passage.", chunk_ids=("first", "second")
-    )
+    candidate = Evidence(chunk, chunk.text)
     result = RetrieveResponse.model_validate(
         question_result(
             "Which procedure documents a", RetrievalResult([candidate], "none", "test")
         )
     )
     assert result.evidence[0].text == candidate.text
-    assert result.evidence[0].chunk_ids == ["first", "second"]
+    assert result.evidence[0].chunk_ids == [chunk.chunk_id]
     assert result.evidence[0].path == "a.md"
     assert result.evidence[0].pages == [3, 4]
 
@@ -164,10 +166,9 @@ def test_retrieval_only_startup_skips_ollama_and_returns_evidence(
     runtime, options = runtime_service
     loader = Mock(return_value=runtime)
     preload = Mock(side_effect=AssertionError("Ollama must not be loaded"))
-    monkeypatch.setattr(backend_module.RagRuntime, "load", loader)
+    monkeypatch.setattr(RagRuntime, "load", loader)
     monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
     monkeypatch.setenv("RAG_RETRIEVAL_ONLY", "1")
-    monkeypatch.setenv("RAG_DOCS_ROOT", str(options.docs_root))
     with TestClient(create_app()) as client:
         assert client.get("/health/ready").status_code == 200
         assert client.get("/health/ready").json()["inference_ready"] is False
@@ -184,7 +185,8 @@ def test_retrieval_only_startup_skips_ollama_and_returns_evidence(
         assert response.status_code == 200
         assert response.json()["answer"] is None
         assert response.json()["evidence"]
-    loader.assert_called_once_with()
+    loader.assert_called_once()
+    assert loader.call_args.kwargs["reranker"] == "cross_encoder"
     preload.assert_not_called()
     # Also exercise retrieval through a configured service without any generator.
     with TestClient(
@@ -412,11 +414,10 @@ def test_shutdown_drains_both_active_and_queued_generation():
 
 
 @pytest.fixture
-def runtime_service(tmp_path):
+def runtime_service():
     chunks = {}
     for index, code in enumerate("abcd"):
         text = f"Documented procedure for {code}. " * 12
-        (tmp_path / f"{code}.md").write_text(text)
         chunks[index] = Chunk(
             chunk_id=f"{code}-1",
             document_id=f"{code}.md",
@@ -426,18 +427,18 @@ def runtime_service(tmp_path):
             start_offset=0,
             end_offset=len(text),
             metadata={},
+            text=text,
+            token_count=len(text.split()) + 2,
         )
     embedder = Mock()
     embedder.encode.side_effect = lambda query, **kwargs: SimpleNamespace(
-        tolist=lambda: ["abcd".index(query[-1])]
+        tolist=lambda: [0 if query in WARMUP_QUERIES else "abcd".index(query[-1])]
     )
     database = Mock()
-    database.similarity_search.side_effect = lambda **kwargs: [
-        chunks[kwargs["query_embedding"][0]]
-    ]
+    database.search.side_effect = lambda **kwargs: [chunks[kwargs["query"][0]]]
     strategy = SimpleNamespace(rerank=Mock(side_effect=lambda query, pool: pool))
     runtime = RagRuntime(embedder, database, rerank_strategy=strategy)
-    return runtime, RetrievalOptions(docs_root=tmp_path)
+    return runtime, RetrievalSettings()
 
 
 def test_http_repeated_resolve_generates_each_answer(runtime_service, monkeypatch):
@@ -466,7 +467,7 @@ def test_http_repeated_resolve_generates_each_answer(runtime_service, monkeypatc
         ]
         assert client.get("/health/ready").json()["inference_ready"] is True
     assert generator.call_count == 2
-    assert runtime.database.similarity_search.call_count == 2
+    assert runtime.database.search.call_count == len(WARMUP_QUERIES) + 2
 
 
 def test_http_reuses_runtime_and_retrieves_while_generations_are_busy(
@@ -560,7 +561,7 @@ def test_http_reuses_runtime_and_retrieves_while_generations_are_busy(
                     )
                     assert fourth.status_code == 503
                     assert "queue is full" in fourth.json()["detail"]
-                    assert runtime.database.similarity_search.call_count == 5
+                    assert runtime.database.search.call_count == len(WARMUP_QUERIES) + 5
                     assert not started["c"].is_set()
                     assert app.state.backend is retained
                 finally:
@@ -604,6 +605,8 @@ def test_resolve_uses_only_question_for_retrieval_and_passes_report_to_generatio
     service = RagService(runtime, options)
     app = create_app(lambda: create_backend(service=service))
     with TestClient(app) as client:
+        runtime.embedder.encode.reset_mock()
+        runtime.rerank_strategy.rerank.reset_mock()
         response = client.post("/api/v1/resolve", json=report)
     assert response.status_code == 200
     assert response.json()["evidence"][0]["path"] == "a.md"
@@ -618,7 +621,7 @@ def test_resolve_uses_only_question_for_retrieval_and_passes_report_to_generatio
     )
     runtime.rerank_strategy.rerank.assert_called_once()
     assert runtime.rerank_strategy.rerank.call_args.args[0] == report["question"]
-    filters = runtime.database.similarity_search.call_args.kwargs["filters"]
+    filters = runtime.database.search.call_args.kwargs["filters"]
     assert list(filters.active_fields()) == []
     generator.assert_called_once()
 
@@ -674,14 +677,14 @@ def test_backend_reports_transport_failure_and_recovers(runtime_service, monkeyp
             with pytest.raises(ServiceUnavailableError):
                 await backend.ask("Which procedure documents a", generate=True)
             assert not backend.health().ready
-            search = runtime.database.similarity_search.side_effect
-            runtime.database.similarity_search.side_effect = None
-            runtime.database.similarity_search.return_value = []
+            search = runtime.database.search.side_effect
+            runtime.database.search.side_effect = None
+            runtime.database.search.return_value = []
             assert (
                 await backend.ask("Which procedure documents b", generate=True)
             ).status == "insufficient_evidence"
             assert not backend.health().ready  # A refusal did not contact the model.
-            runtime.database.similarity_search.side_effect = search
+            runtime.database.search.side_effect = search
             assert (
                 await backend.ask("Which procedure documents a", generate=True)
             ).answer == "Recovered [E1]"
@@ -715,8 +718,8 @@ def test_no_evidence_returns_without_waiting_for_busy_generation(
             )
             try:
                 await wait(started)
-                runtime.database.similarity_search.side_effect = None
-                runtime.database.similarity_search.return_value = []
+                runtime.database.search.side_effect = None
+                runtime.database.search.return_value = []
                 refusal = await asyncio.wait_for(
                     backend.ask("Which procedure documents b", generate=True), 2
                 )
@@ -772,52 +775,72 @@ def test_default_app_loads_one_runtime_and_preloads_generation(
     runtime, _options = runtime_service
     loader = Mock(return_value=runtime)
     preload = Mock()
-    monkeypatch.setattr(backend_module.RagRuntime, "load", loader)
+    monkeypatch.setattr(RagRuntime, "load", loader)
     monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
     monkeypatch.setenv("OLLAMA_MODEL", "test-model")
     monkeypatch.setenv("OLLAMA_HOST", "http://model-server:11434")
     monkeypatch.setenv("RAG_CROSS_ENCODER_MODEL", "model/cross-encoder")
     with TestClient(create_app()) as client:
         assert client.get("/health/ready").status_code == 200
-        loader.assert_called_once_with(cross_encoder_model="model/cross-encoder")
+        loader.assert_called_once()
+        assert loader.call_args.kwargs["cross_encoder_model"] == "model/cross-encoder"
         preload.assert_called_once_with(
             model="test-model", host="http://model-server:11434"
         )
 
 
-def test_retrieval_only_app_loads_ollama_for_agentic_reranking(
-    runtime_service, monkeypatch
-):
-    runtime, _options = runtime_service
-    loader = Mock(return_value=runtime)
-    caller = Mock()
-    reranker_factory = Mock(return_value=caller)
-    preload = Mock()
-    monkeypatch.setattr(backend_module.RagRuntime, "load", loader)
-    monkeypatch.setattr(backend_module, "make_ollama_reranker", reranker_factory)
-    monkeypatch.setattr(backend_module, "preload_ollama_model", preload)
-    monkeypatch.setenv("RAG_RETRIEVAL_ONLY", "1")
+def test_http_rejects_removed_reranker_before_loading(monkeypatch):
+    monkeypatch.delenv("RAG_CONFIG", raising=False)
     monkeypatch.setenv("RAG_RERANKER", "llm")
-    monkeypatch.setenv("RAG_CROSS_ENCODER_MODEL", "unused-cross-encoder")
-    monkeypatch.setenv("OLLAMA_MODEL", "test-model")
-    monkeypatch.setenv("OLLAMA_HOST", "http://model-server:11434")
+    with pytest.raises(ValueError, match="reranker"):
+        backend_module._server_settings()
 
-    with TestClient(create_app()) as client:
+
+def test_warmup_precedes_readiness(runtime_service):
+    runtime, options = runtime_service
+    service = RagService(runtime, options)
+    app = create_app(lambda: create_backend(service=service, retrieval_only=True))
+    search = runtime.database.search.side_effect
+
+    def check_startup(**kwargs):
+        assert app.state.phase == "starting"
+        assert app.state.backend is None
+        return search(**kwargs)
+
+    runtime.database.search.side_effect = check_startup
+    with TestClient(app) as client:
         assert client.get("/health/ready").status_code == 200
-        assert client.app.state.backend._generation is None
+        assert (
+            tuple(c.args[0] for c in runtime.embedder.encode.call_args_list)
+            == WARMUP_QUERIES
+        )
 
-    loader.assert_called_once_with(reranker="llm", llm_caller=caller)
-    reranker_factory.assert_called_once_with(
-        model="test-model", host="http://model-server:11434"
-    )
-    preload.assert_called_once_with(
-        model="test-model", host="http://model-server:11434"
-    )
+
+def test_failed_warmup_closes_backend_before_readiness(runtime_service, monkeypatch):
+    runtime, options = runtime_service
+    service = RagService(runtime, options)
+    runtime.database.search.side_effect = RuntimeError("index unavailable")
+    closed = []
+    close = backend_module.GenerationBackend.close
+
+    async def record_close(backend):
+        await close(backend)
+        closed.append(backend)
+
+    monkeypatch.setattr(backend_module.GenerationBackend, "close", record_close)
+    app = create_app(lambda: create_backend(service=service))
+    with pytest.raises(RetrievalError, match="Candidate retrieval failed") as failure:
+        with TestClient(app):
+            pytest.fail("Warmup failure must prevent startup")
+    assert str(failure.value.__cause__) == "index unavailable"
+    assert len(closed) == 1
+    assert app.state.backend is None
+    assert app.state.phase == "stopped"
 
 
 def test_preload_failure_prevents_startup(runtime_service, monkeypatch):
     runtime, _options = runtime_service
-    monkeypatch.setattr(backend_module.RagRuntime, "load", Mock(return_value=runtime))
+    monkeypatch.setattr(RagRuntime, "load", Mock(return_value=runtime))
     monkeypatch.setattr(
         backend_module,
         "preload_ollama_model",
@@ -868,13 +891,13 @@ def test_request_id_reaches_retrieval_and_generation_workers(
 
     runtime, options = runtime_service
     observed = []
-    original_search = runtime.database.similarity_search.side_effect
+    original_search = runtime.database.search.side_effect
 
     def search(**kwargs):
         observed.append(("retrieval", request_id.get()))
         return original_search(**kwargs)
 
-    runtime.database.similarity_search.side_effect = search
+    runtime.database.search.side_effect = search
 
     def generate(*args, **kwargs):
         observed.append(("generation", request_id.get()))
@@ -883,6 +906,7 @@ def test_request_id_reaches_retrieval_and_generation_workers(
     monkeypatch.setattr(question_answers, "call_ollama_llm", generate)
     app = create_app(lambda: create_backend(service=RagService(runtime, options)))
     with TestClient(app) as client:
+        observed.clear()
         for code in ("a", "b"):
             response = client.post(
                 "/api/v1/resolve",

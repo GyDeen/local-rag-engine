@@ -5,6 +5,26 @@ For labelled public corpus experiments, use the [benchmark setup](docs/benchmark
 Run commands from the repository root. Use Python 3.14 as specified in
 `.python-version`. Docker setups also require Docker and Compose.
 
+## Select a configuration
+
+The index, retrieve and answer commands require a JSON profile. Pass
+`--config configs/default.json` or set the path once in your shell.
+
+```bash
+export RAG_CONFIG=configs/default.json
+```
+
+An explicit `--config` selects a different file for one command. Individual
+flags override fields in that file. The CLI ignores per-setting retrieval
+environment variables. If neither selector is present, the CLI shows usage
+and exits before loading models. Paths in the file are relative to the working
+directory. Run from the repository root.
+
+[Default profile](configs/default.json) contains the bundled demo settings.
+The [benchmark configurations](docs/benchmarks.md#run-an-experiment-from-one-json-file)
+cover LinuxCNC, TechManualQA and its subsets, TechQA, PM209 and NFCorpus. Use a benchmark profile when
+running retrieval without a question.
+
 ## Local Python
 
 ```bash
@@ -25,14 +45,18 @@ In another terminal with the environment activated:
 
 ```bash
 ollama pull qwen3:4b
-PYTHONPATH=src python -m rag_engine.cli.index
+PYTHONPATH=src python -m rag_engine.cli.index --config configs/default.json
 PYTHONPATH=src python -m uvicorn rag_engine.serving.app:create_app --factory --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 Indexing also downloads the embedding model when it is not cached. Runtime
-startup loads the reranker and retains models for repeated requests. Initial
-startup may take time. Press Ctrl+C to stop the HTTP app. Stop a separately
-launched Ollama process in its own terminal when finished.
+startup loads the configured models and runs two fixed retrieval queries through
+the worker pool before logging `Service ready`. Warmup discards the results and
+does not generate answers. A retrieval error aborts startup and closes the pools.
+Single-question CLI commands skip warmup.
+
+Press Ctrl+C to stop the HTTP app. Stop a separately launched Ollama process
+in its own terminal when finished.
 
 ## Serve your own documents
 
@@ -46,11 +70,11 @@ export PYTHONPATH=src
 corpus=data/processed/my-corpus
 embedding=sentence-transformers/all-MiniLM-L6-v2
 python -m rag_engine.cli.ingest /path/to/documents --output "$corpus"
-python -m rag_engine.cli.index --docs-root "$corpus/documents" \
+python -m rag_engine.cli.index --config configs/default.json --docs-root "$corpus/documents" \
   --database-path "$corpus/index" --collection my-documents \
   --embedding-model "$embedding" --max-chunk-tokens 256
 
-RAG_DOCS_ROOT="$corpus/documents" RAG_DATABASE_PATH="$corpus/index" \
+RAG_CONFIG= RAG_DATABASE_PATH="$corpus/index" \
 RAG_COLLECTION=my-documents RAG_EMBEDDING_MODEL="$embedding" \
 RAG_RETRIEVAL_ONLY=1 python -m uvicorn rag_engine.serving.app:create_app --factory
 ```
@@ -66,10 +90,86 @@ curl -X POST http://127.0.0.1:8000/api/v1/ask \
 For cited answers, start Ollama with the configured `OLLAMA_MODEL` and start the
 service with `RAG_RETRIEVAL_ONLY=0`. Send `"generate": false` to `/api/v1/ask` for
 evidence only. `/api/v1/retrieve` accepts the same request and always returns
-evidence only. Set `RAG_RERANKER=none` to use vector ranking or
-`RAG_RERANKER=llm` for agentic reranking. Agentic reranking uses the configured
-Ollama model to rank evidence and propose follow-up searches if needed. It
-requires Ollama even in retrieval-only mode.
+evidence only. Set `retrieval.reranker` to `none` to keep Stage 1 order or
+`cross_encoder` to rerank the shortlist. Both modes work without Ollama when
+generation is disabled.
+
+## Retrieval profiles
+
+Use the [same JSON profile](docs/benchmarks.md#run-an-experiment-from-one-json-file)
+with the index, retrieval and answer commands via `--config`. For a retrieval
+benchmark, omit the question and run
+`PYTHONPATH=src python -m rag_engine.cli.retrieve --config configs/techmanualqa.json`
+after building the index. To change one setting for a single run, append a
+flag such as `--rerank-limit 10` and choose a new report with `--output`.
+Explicit CLI settings take priority over JSON fields. Missing fields use
+the baseline in [default.json](configs/default.json). The profile on disk stays unchanged.
+
+For HTTP startup set `RAG_CONFIG` and restart the service. This selects
+the retrieval and generation settings from the file. For Docker, set
+`generation.host` to the Ollama address reachable from the container. The deployment Compose service mounts `configs/` read-only. Point
+`retrieval.database_path` at a collection available inside the container,
+such as the database under `/app/data/vector_db`.
+
+Start with the manual profile for technical PDFs. For a new corpus, compare
+the top result and the first three distinct pages or articles on labelled questions.
+Choose the index and ranking policy together. Build a fresh collection when
+the embedding model, chunk boundaries or token budget changes.
+
+| Profile | Chunk budget | Cross-encoder and input window | Ranking |
+| --- | ---: | --- | --- |
+| Manual retrieval (default) | 512 | `Alibaba-NLP/gte-reranker-modernbert-base`, 8,192 tokens | Top 25 with section headings, 0% Stage 1 weight |
+| Smaller CPU model | 384 suggested | `cross-encoder/ms-marco-MiniLM-L6-v2`, 512 tokens | Top 50, passage only, 15% Stage 1 weight |
+| Short-document baseline | 512 or smaller | Disabled | Keep hybrid order |
+
+The smaller CPU profile is a starting point. Its 384-token budget leaves room
+for the query and optional labels but cannot guarantee that every query fits.
+The model checks the entire pair, drops an oversized optional prefix, then rejects
+any remaining overflow. The indexer uses the smaller of the configured model
+limits by default. Keep the 512-token chunk budget separate from the
+[ModernBERT input window](https://huggingface.co/Alibaba-NLP/gte-reranker-modernbert-base).
+
+The default needs no overrides. To try the smaller CPU profile on the bundled
+corpus, run these commands in a separate shell after installing dependencies.
+
+```bash
+export PYTHONPATH=src
+profile=configs/default.json
+encoder=cross-encoder/ms-marco-MiniLM-L6-v2
+python -m rag_engine.cli.index --config "$profile" --collection demo_minilm_384 \
+  --cross-encoder-model "$encoder" --max-chunk-tokens 384
+python -m rag_engine.cli.retrieve --config "$profile" --collection demo_minilm_384 \
+  --cross-encoder-model "$encoder" --rerank-metadata none --dense-weight 0.15 \
+  --rerank-limit 50 "How do I restart the demo worker?"
+```
+
+For a hybrid-only baseline on an existing compatible index use `--reranker none`
+or set `RAG_RERANKER=none` before starting the service.
+
+### Search and reranking controls
+
+By default, dense search and BM25 each return up to 50 candidates. Reciprocal
+rank fusion merges duplicate chunk IDs and keeps different chunks from the
+same page eligible. The cross-encoder scores the first 25 fused candidates.
+It determines their final order using only its own scores.
+
+| Decision | CLI and benchmark | Service | JSON under `retrieval` |
+| --- | --- | --- | --- |
+| Stage 1 depth per channel | `--chunk-limit` | 50 | `chunk_limit` |
+| Maximum chunks sent to the cross-encoder | `--rerank-limit` | `RAG_RERANK_LIMIT` | `rerank_limit` |
+| Stage 1 contribution to hybrid reranking | `--dense-weight` | `RAG_DENSE_WEIGHT` | `dense_weight` |
+
+Set the rerank limit at least as high as the requested ranking cutoff.
+With a positive weight, the runtime blends the normalized hybrid score with
+the sigmoid of the model score. Dense-only retrieval skips this blend.
+With reranking disabled, the cross-encoder limit is ignored.
+
+Use `--no-hybrid-search` or set `retrieval.hybrid_search` to `false` in
+evaluation JSON to retrieve by dense similarity alone. Indexing writes an FTS5
+file (`lexical-<collection-id>.sqlite3`) in the Chroma database directory and
+updates it with each chunk batch. Hybrid search reopens that file across runs.
+Hybrid search and chunk writes require this file. If it is missing, build a
+fresh collection. Dense-only reads can still use the stored vectors.
 
 ## Chunk sizing
 
@@ -79,10 +179,9 @@ configured cross-encoder. Set `--max-chunk-tokens` within that limit.
 blocks. Use `--reranker none` to use only the embedder's token budget.
 
 Build a fresh collection to apply chunking changes and set `RAG_COLLECTION`
-to the new collection. Older collections can still be read. Rebuild to add
-token counts to chunks indexed before that field was introduced. Replace older
-`--chunk-size` and `--overlap` options with the token flags and drop
-`--minimum-chunk-size`.
+to the new collection. Each record requires a positive token count and the
+complete indexed text. See [PDF page boundaries](docs/ingestion.md#pdf-page-boundaries)
+for citation requirements.
 
 ## Index and filter document metadata
 
@@ -116,7 +215,7 @@ match. Filter strings are case-sensitive.
 docker compose build
 docker compose up -d ollama
 docker compose exec ollama ollama pull qwen3:4b
-docker compose run --rm app python -m rag_engine.cli.index
+docker compose run --rm app python -m rag_engine.cli.index --config configs/default.json
 docker compose up -d app
 ```
 
@@ -128,7 +227,7 @@ For development against host Ollama, use `compose.dev.yaml` instead:
 
 ```bash
 docker compose -f compose.dev.yaml build
-docker compose -f compose.dev.yaml run --rm dev python -m rag_engine.cli.index
+docker compose -f compose.dev.yaml run --rm dev python -m rag_engine.cli.index --config configs/default.json
 docker compose -f compose.dev.yaml up -d dev
 ```
 
@@ -158,13 +257,23 @@ Invalid input returns `422`, and a busy or unavailable backend returns `503`.
 ## Development CLI
 
 ```bash
-PYTHONPATH=src python -m rag_engine.cli.retrieve "How do I restart the demo worker?"
-PYTHONPATH=src python -m rag_engine.cli.answer "How do I restart the demo worker?"
+PYTHONPATH=src python -m rag_engine.cli.retrieve --config configs/default.json "How do I restart the demo worker?"
+PYTHONPATH=src python -m rag_engine.cli.answer --config configs/default.json "How do I restart the demo worker?"
 ```
 
 Use `--help` on a command for options. The index, retrieve, and answer commands
 accept `--embedding-model`, `--reranker`, and `--cross-encoder-model` to override
-their corresponding `RAG_*` environment settings.
+the corresponding fields in the selected profile.
+
+For `rag_engine.cli.retrieve`, `--database-path` selects the database directory
+and `--collection` selects a named index inside it. The CLI offers
+`--database-backend` only when multiple backends are registered. Chroma is
+the sole built-in backend.
+
+Use `--chunk-limit` for Stage 1 depth, `--rerank-limit` for the cross-encoder shortlist, `--evidence-rank-limit` for
+the number of ranked anchors and `--expansion-radius` for neighbours per side.
+Use `--case-limit` to sample a benchmark batch. Set `retrieval.file_limit`
+to cap the number of sources selected for evidence.
 
 ## Retrieval-only service
 
@@ -175,8 +284,8 @@ the service.
 ```bash
 python -m pip install -r requirements/requirements-service.txt
 export PYTHONPATH=src
-python -m rag_engine.cli.index --collection demo-docs
-RAG_COLLECTION=demo-docs RAG_RETRIEVAL_ONLY=1 \
+python -m rag_engine.cli.index --config configs/default.json --collection demo-docs
+RAG_CONFIG= RAG_COLLECTION=demo-docs RAG_RETRIEVAL_ONLY=1 \
   python -m uvicorn rag_engine.serving.app:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
@@ -190,8 +299,8 @@ curl -X POST http://127.0.0.1:8000/api/v1/retrieve \
 ```
 
 This mode skips answer generation. `/api/v1/ask` and `/api/v1/resolve` return
-evidence with `answer` and `status` set to `null`. Vector and cross-encoder
-ranking can run without Ollama. Agentic LLM reranking still uses Ollama.
+evidence with `answer` and `status` set to `null`. Hybrid search and cross-encoder
+reranking can run without Ollama.
 
 ## Logging and errors
 
@@ -223,12 +332,12 @@ Settings include `OLLAMA_MODEL`, `OLLAMA_HOST`, `RAG_RETRIEVAL_ONLY`,
 server process and defaults to 1. `RAG_RETRIEVAL_QUEUE_SIZE` defaults to 32 waiting
 calls. When both limits are reached, the service returns HTTP 503 for new retrievals.
 
-Set `RAG_EVIDENCE_RANK_LIMIT` to a positive integer to limit stitching to the
-first ranked chunks. Leaving it unset uses the full candidate pool. The development
+Set `RAG_EVIDENCE_RANK_LIMIT` to the number of ranked chunks to reserve before
+expanding neighbours. The default is three. The development
 retrieval and answer commands accept the same cutoff via `--evidence-rank-limit`.
 If changing the model, pull its weights before startup.
 
-The default corpus path is in `src/rag_engine/settings.py`.
+The default corpus path is in `configs/default.json`.
 The local vector index lives in `data/vector_db`. Docker stores it in the
 `vector-db` volume. The default collection is `docs_bge_m3_c1000_o100`.
 CLI answer-cache files live separately in `data/answer_cache`. Generated data,
@@ -238,15 +347,12 @@ Build the index once before starting the service. The builder rejects an
 existing collection. After corpus changes, retain the previous index and build
 a replacement in a fresh path or collection. Keep the consumer's database path,
 collection, and embedding model consistent with the build. Indexing and CLI
-commands support path and collection options. The HTTP runtime reads shared
-defaults from `settings.py`. Set `RAG_DATABASE_PATH`, `RAG_COLLECTION`, and
-`RAG_EMBEDDING_MODEL` to serve a different index. Use `RAG_DOCS_ROOT` for the
-indexed document directory, `RAG_RERANKER` to choose `none`, `cross_encoder`, or `llm`,
-and `RAG_CROSS_ENCODER_MODEL` to select the cross-encoder. Share the same model
-environment variables when building the index and starting the service. With
+commands support path and collection options. For HTTP deployments without `RAG_CONFIG`, set `RAG_DATABASE_PATH`, `RAG_COLLECTION`, and
+`RAG_EMBEDDING_MODEL` to serve a different index. Use `RAG_RERANKER` to choose `none` or `cross_encoder`,
+and `RAG_CROSS_ENCODER_MODEL` to select the cross-encoder. Use matching model and collection settings for indexing and serving. With
 Compose, paths refer to files inside the container.
 
 Set `RAG_RERANK_METADATA` to `section`, `manual`, or `both` to prepend stored
 headings or the document title when scoring cross-encoder candidates. The
-default is `none`. This setting works with an existing index. The reranker
+default is `section`. Use `none` for passage text alone. This setting works with an existing index. The reranker
 omits a prefix if the full query–passage pair would exceed the model window.

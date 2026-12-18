@@ -1,4 +1,6 @@
-# Retrieval benchmark results by index
+# Historical retrieval benchmark results by index
+
+See [selected results and published baselines](benchmark-results/README.md) for the latest comparisons.
 
 **Dense** ranks by embedding similarity. **MiniLM embedder** is `sentence-transformers/all-MiniLM-L6-v2`. **MiniLM CE** is `cross-encoder/ms-marco-MiniLM-L6-v2`. **BGE-M3** is `BAAI/bge-m3`. **Qwen 0.6B** is `Qwen/Qwen3-Reranker-0.6B`. **Qwen 4B** below is the separate embedding model `Qwen/Qwen3-Embedding-4B`.
 

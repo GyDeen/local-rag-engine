@@ -151,10 +151,25 @@ def evaluate_result(
     """
     if result_format == "benchmark_row":
         response = generated_document["application"]
+        ranked = response.get("ranked_chunks", response["evidence"])
         scores: dict = {
             "k": k,
-            **reference_coverage(reference_document, response["evidence"][:k]),
+            **reference_coverage(reference_document, ranked[:k]),
         }
+        if "ranked_chunks" in response:
+            scores["expanded_gold_page_recall"] = reference_coverage(
+                reference_document, response["evidence"]
+            )["gold_page_recall"]
+            unique_pages = dict.fromkeys(
+                (item["source"], page) for item in ranked for page in item["pages"]
+            )
+            scores["distinct_page_recall"] = reference_coverage(
+                reference_document,
+                [
+                    {"source": source, "pages": [page]}
+                    for source, page in list(unique_pages)[:k]
+                ],
+            )["gold_page_recall"]
         if embedder is not None:
             scores["evaluation"] = {
                 "cosine": (

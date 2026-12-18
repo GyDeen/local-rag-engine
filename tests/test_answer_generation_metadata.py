@@ -4,13 +4,12 @@ from rag_engine.engine.llm.generation import (
     build_ollama_final_answer,
     generate_answer,
 )
-from rag_engine.engine.rerank.candidate import RerankCandidate
-from rag_engine.engine.rerank.llm_reranker.strategy import EvidenceAssessment
+from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
 
 
-def _retrieval(sufficient: bool | None) -> RetrievalResult:
+def _retrieval() -> RetrievalResult:
     chunk = Chunk(
         chunk_id="stored-1",
         embedding=[],
@@ -19,17 +18,13 @@ def _retrieval(sufficient: bool | None) -> RetrievalResult:
         section="Alarm > Reset",
         start_offset=0,
         end_offset=19,
+        text="Check and reset alarm",
+        token_count=6,
         metadata={},
     )
     return RetrievalResult(
-        evidence=[RerankCandidate(chunk=chunk, text="Check and reset alarm")],
-        strategy="llm" if sufficient is not None else "cross_encoder",
-        stop_reason="sufficient" if sufficient else "strategy_selected",
-        assessment=(
-            EvidenceAssessment(sufficient=sufficient)
-            if sufficient is not None
-            else None
-        ),
+        evidence=[Evidence(chunk, chunk.text)],
+        strategy="cross_encoder",
     )
 
 
@@ -71,14 +66,14 @@ def test_answer_metadata_ignores_model_supplied_values():
             "likely_causes": ["Reset pending"],
             "resolution_steps": ["Reset the alarm"],
             "doc_refs": [{"doc": "Fake", "path": "fake.md", "section": "Fake"}],
-            "doc_coverage": "partial",
+            "doc_coverage": "full",
             "severity": 1,
             "notes": "Invented",
         }
 
     result = generate_answer(
         question="How do I reset it?",
-        retrieval=_retrieval(True),
+        retrieval=_retrieval(),
         final_answer_fn=fake_generator,
     )["answer"]
 
@@ -93,7 +88,7 @@ def test_answer_metadata_ignores_model_supplied_values():
                 "section": "Alarm > Reset",
             }
         ],
-        "doc_coverage": "full",
+        "doc_coverage": "partial",
         "notes": "Generated only from the provided chunks.",
     }
 
@@ -101,7 +96,7 @@ def test_answer_metadata_ignores_model_supplied_values():
 def test_unassessed_evidence_has_partial_coverage():
     result = generate_answer(
         question="How do I reset it?",
-        retrieval=_retrieval(None),
+        retrieval=_retrieval(),
         final_answer_fn=lambda *args, **kwargs: {
             "summary": "Alarm needs a reset",
             "likely_causes": ["Reset pending"],

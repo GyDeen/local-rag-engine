@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from rag_eval.config import EvaluationSettings
+from rag_engine.runtime.config import EvaluationSettings
 from rag_eval.cosine.metrics import ordered_item_matches
 from rag_eval.cosine.result_evaluation import (
     evaluate_output_files,
@@ -238,16 +238,20 @@ def test_judge_saved_results_uses_saved_answer_and_evidence(tmp_path):
     }
     input_path.write_text(json.dumps(saved))
     output_dir = tmp_path / "judged"
-    settings = EvaluationSettings(judges=[])
+    settings = EvaluationSettings(judges=["llm"])
 
     assert (
         judge_saved_results(
-            [input_path], output_dir, settings, REFERENCE_DOCUMENT, None
+            [input_path],
+            output_dir,
+            settings,
+            REFERENCE_DOCUMENT,
+            lambda *_: json.dumps({"criterion_coverage": [], "claims": []}),
         )
         == 0
     )
 
     evaluated = json.loads(next(output_dir.glob("*.json")).read_text())
     assert {key: evaluated[key] for key in saved} == saved
-    assert evaluated["evaluation"] == {}
+    assert evaluated["evaluation"]["llm"]["status"] == "completed"
     assert json.loads(input_path.read_text()) == saved

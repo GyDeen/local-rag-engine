@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from rag_engine.logging_config import log_operation
+from rag_engine.runtime.config import EvaluationSettings, JudgeSettings
 from rag_eval.cases import reference_answers
-from rag_eval.config import EvaluationSettings, JudgeSettings
 from rag_eval.cosine import evaluate_question_answer
 from rag_eval.llm_judge import evaluate_answer as judge_answer
 from rag_eval.llm_judge.callers import JudgeAPIError, make_judge_caller
@@ -74,7 +73,7 @@ def judge_saved_results(
         identifier = result["id"]
         if case_ids and identifier not in case_ids:
             continue
-        result["evaluation_configuration"] = asdict(settings)
+        result["evaluation_configuration"] = settings.model_dump(mode="json")
         result["evaluation"] = judge(
             references[identifier],
             result,

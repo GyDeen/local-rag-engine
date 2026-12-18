@@ -3,11 +3,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rag_engine.logging_config import log_operation
-from rag_engine.settings import DEFAULT_DATABASE_BACKEND, DEFAULT_DOCS_ROOT
+from rag_engine.settings import (
+    DEFAULT_DATABASE_BACKEND,
+    DEFAULT_DOCS_ROOT,
+    DEFAULT_MAX_CHUNK_TOKENS,
+    DEFAULT_OVERLAP_TOKENS,
+)
 
 from .backends import get_database_backend
 from .data_chunking import (
-    DEFAULT_MAX_CHUNK_TOKENS,
     TokenCounter,
     chunk_documents,
 )
@@ -83,7 +87,7 @@ def create_database(
     manifest_path: str | Path | None = None,
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
     max_chunk_tokens: int | None = None,
-    overlap_tokens: int = 0,
+    overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
     cross_encoder_model: str | None = None,
     **settings: Any,
 ) -> int:
@@ -96,13 +100,6 @@ def create_database(
     docs_path = Path(docs_root).resolve()
     if not docs_path.is_dir():
         raise FileNotFoundError(f"Documentation directory does not exist: {docs_path}")
-    legacy_options = {"chunk_size", "overlap", "minimum_chunk_size"} & settings.keys()
-    if legacy_options:
-        names = ", ".join(sorted(legacy_options))
-        raise ValueError(
-            f"Character-based indexing options ({names}) were removed; use "
-            "max_chunk_tokens and overlap_tokens"
-        )
     effective_max = getattr(embedder, "max_seq_length", None)
     if type(effective_max) is not int or effective_max < 1:
         raise ValueError("Embedder must expose a positive integer max_seq_length")
@@ -124,17 +121,6 @@ def create_database(
             f"max_chunk_tokens must be between 1 and the model input limit ({effective_max})"
         )
 
-    chunks = chunk_documents(
-        docs_root=docs_path,
-        metadata_by_document=metadata_by_document,
-        metadata_fields=metadata_fields,
-        max_chunk_tokens=max_chunk_tokens,
-        token_counter=token_counter,
-        overlap_tokens=overlap_tokens,
-    )
-    if not chunks:
-        raise ValueError(f"No documentation chunks found in {docs_path}")
-
     manifest_locations = (
         docs_path.parent / "debug" / "manifest.json",
         docs_path.parent / "manifest.json",
@@ -144,17 +130,23 @@ def create_database(
         if manifest_path is not None
         else next((path for path in manifest_locations if path.is_file()), None)
     )
-    if provenance is not None:
-        from rag_engine.ingestion.convert import attach_provenance
-
-        attach_provenance(chunks, provenance)
+    chunks = chunk_documents(
+        docs_root=docs_path,
+        manifest_path=provenance,
+        metadata_by_document=metadata_by_document,
+        metadata_fields=metadata_fields,
+        max_chunk_tokens=max_chunk_tokens,
+        token_counter=token_counter,
+        overlap_tokens=overlap_tokens,
+    )
+    if not chunks:
+        raise ValueError(f"No documentation chunks found in {docs_path}")
 
     database = get_database_backend(backend).create(**settings)
     embed_and_store_chunks(
         chunks,
         embedder,
         database,
-        docs_root=docs_path,
         token_counter=embedder_counter,
         max_chunk_tokens=max_chunk_tokens,
     )

@@ -1,47 +1,90 @@
-"""Model selection shared by indexing and retrieval commands."""
+"""Resolve explicit CLI options over the selected JSON profile."""
 
 import argparse
 import os
+from collections.abc import Iterable
+from pathlib import Path
 
-from rag_engine.settings import (
-    DEFAULT_CROSS_ENCODER_MODEL,
-    DEFAULT_EMBEDDING_MODEL,
-    RERANKERS,
+from rag_engine.runtime.config import (
+    BenchmarkSettings,
+    GenerationSettings,
+    IndexSettings,
+    RetrievalSettings,
+    load_config,
 )
+from rag_engine.settings import RERANK_METADATA_MODES, RERANKERS
 
 
-def add_model_arguments(
-    parser: argparse.ArgumentParser,
-    *,
-    rerankers: tuple[str, ...] = RERANKERS,
-    default_reranker: str = "cross_encoder",
-) -> None:
-    def parse_reranker(value: str) -> str:
-        # argparse checks choices for explicit arguments but skips string defaults.
-        if value not in rerankers:
-            raise argparse.ArgumentTypeError(
-                f"invalid reranker {value!r}. Choose from {', '.join(rerankers)}"
-            )
-        return value
+def add_config_argument(parser: argparse.ArgumentParser) -> None:
+    path = os.getenv("RAG_CONFIG", "").strip()
+    parser.add_argument(
+        "--config",
+        type=Path,
+        required=not path,
+        default=path or None,
+        help="JSON profile (required unless RAG_CONFIG is set). Try configs/default.json.",
+    )
 
+
+def add_model_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--embedding-model")
+    parser.add_argument("--reranker", choices=RERANKERS)
+    parser.add_argument("--cross-encoder-model")
+
+
+def add_retrieval_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--embedding-model",
-        default=os.getenv("RAG_EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL,
-        help="Sentence Transformers embedding model. Overrides RAG_EMBEDDING_MODEL.",
+        "--rerank-limit", type=int, help="Maximum hits scored by the cross-encoder."
     )
     parser.add_argument(
-        "--reranker",
-        type=parse_reranker,
-        choices=rerankers,
-        default=os.getenv("RAG_RERANKER") or default_reranker,
-        help=(
-            "Reranking strategy. "
-            + ("'llm' uses agentic evidence search. " if "llm" in rerankers else "")
-            + f"Defaults to RAG_RERANKER or {default_reranker}."
-        ),
+        "--dense-weight", type=float, help="Stage 1 score weight in hybrid reranking."
     )
     parser.add_argument(
-        "--cross-encoder-model",
-        default=os.getenv("RAG_CROSS_ENCODER_MODEL") or DEFAULT_CROSS_ENCODER_MODEL,
-        help="Model for cross_encoder. Overrides RAG_CROSS_ENCODER_MODEL.",
+        "--rerank-metadata",
+        choices=RERANK_METADATA_MODES,
+        help="Cross-encoder scoring prefix. Manual uses the stored document title.",
     )
+    parser.add_argument(
+        "--hybrid-search",
+        action=argparse.BooleanOptionalAction,
+        help="Combine BM25 and dense retrieval. Use --no-hybrid-search for dense only.",
+    )
+    parser.add_argument("--chunk-limit", type=int, help="Stage 1 candidate depth.")
+    parser.add_argument(
+        "--evidence-rank-limit", type=int, help="Number of ranked anchors to expand."
+    )
+    parser.add_argument(
+        "--expansion-radius",
+        type=int,
+        help="Neighbours per anchor side. Zero selects anchors only.",
+    )
+
+
+def explicit(args: argparse.Namespace, names: Iterable[str]) -> dict:
+    """An absent flag is None. False, zero and empty strings are explicit."""
+    return {
+        name: str(value) if isinstance(value, Path) else value
+        for name in names
+        if (value := getattr(args, name, None)) is not None
+    }
+
+
+def resolve_arguments(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, *, indexing: bool = False
+) -> argparse.Namespace:
+    overrides = {
+        "retrieval": explicit(args, RetrievalSettings.model_fields),
+        "generation": explicit(args, GenerationSettings.model_fields),
+    }
+    if indexing:
+        overrides["index"] = explicit(args, IndexSettings.model_fields)
+    elif args.question is None:
+        overrides["benchmark"] = explicit(args, BenchmarkSettings.model_fields)
+        overrides["evaluation"] = explicit(args, ("cases",))
+    try:
+        args.settings = load_config(args.config, overrides)
+    except (OSError, ValueError) as error:
+        parser.error(f"{args.config}: {error}")
+    if indexing and args.settings.index is None:
+        parser.error("An index section is required for indexing")
+    return args

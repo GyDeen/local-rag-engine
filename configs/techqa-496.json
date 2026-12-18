@@ -1,0 +1,41 @@
+{
+  "index": {
+    "docs_root": "data/processed/benchmarks/techqa-dev/curated/documents",
+    "manifest": "data/processed/benchmarks/techqa-dev/curated/debug/manifest.json",
+    "max_chunk_tokens": 512,
+    "overlap_tokens": 0
+  },
+  "retrieval": {
+    "database_path": "data/processed/general-ingestion/techqa-496/index-token-512",
+    "collection": "benchmark",
+    "embedding_model": "BAAI/bge-m3",
+    "reranker": "cross_encoder",
+    "cross_encoder_model": "Alibaba-NLP/gte-reranker-modernbert-base",
+    "rerank_metadata": "none",
+    "dense_weight": 0.0,
+    "hybrid_search": true,
+    "chunk_limit": 50,
+    "rerank_limit": 25,
+    "evidence_rank_limit": 3,
+    "expansion_radius": 0
+  },
+  "benchmark": {
+    "dataset": "techqa-496-dev",
+    "cases": "data/processed/benchmarks/techqa-dev/cases.jsonl",
+    "output": "output/techqa-496/token-budget-512/retrieval.json",
+    "k": 3,
+    "metrics": [
+      "Hit@1",
+      "Hit@3",
+      "SourceRecall@5",
+      "SourceMRR@10"
+    ],
+    "limit": null,
+    "seed": 42,
+    "retrieval_workers": 1,
+    "concurrent_requests": 1,
+    "pack_prompt": false,
+    "generate": false,
+    "cosine": false
+  }
+}

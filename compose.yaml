@@ -3,7 +3,7 @@
 #   docker compose build
 #   docker compose up -d ollama
 #   docker compose exec ollama ollama pull qwen3:4b
-#   docker compose run --rm app python -m rag_engine.cli.index  # Build the vector database index
+#   docker compose run --rm app python -m rag_engine.cli.index --config configs/default.json  # Build the vector database index
 #   docker compose up -d app                              # http://localhost:8000/docs
 #
 # For the live-edit developer setup, use compose.dev.yaml instead.
@@ -43,13 +43,15 @@ services:
       RAG_RETRIEVAL_ONLY: "${RAG_RETRIEVAL_ONLY:-0}"
       RAG_RETRIEVAL_CONCURRENCY: "${RAG_RETRIEVAL_CONCURRENCY:-1}"
       RAG_RETRIEVAL_QUEUE_SIZE: "${RAG_RETRIEVAL_QUEUE_SIZE:-32}"
-      RAG_DOCS_ROOT: "${RAG_DOCS_ROOT:-}"
+      RAG_CONFIG: "${RAG_CONFIG:-}"
       RAG_DATABASE_PATH: "${RAG_DATABASE_PATH:-}"
       RAG_COLLECTION: "${RAG_COLLECTION:-}"
       RAG_EMBEDDING_MODEL: "${RAG_EMBEDDING_MODEL:-}"
       RAG_RERANKER: "${RAG_RERANKER:-}"
       RAG_CROSS_ENCODER_MODEL: "${RAG_CROSS_ENCODER_MODEL:-}"
-      RAG_RERANK_METADATA: "${RAG_RERANK_METADATA:-none}"
+      RAG_DENSE_WEIGHT: "${RAG_DENSE_WEIGHT:-}"
+      RAG_RERANK_METADATA: "${RAG_RERANK_METADATA:-section}"
+      RAG_RERANK_LIMIT: "${RAG_RERANK_LIMIT:-25}"
       RAG_EVIDENCE_RANK_LIMIT: "${RAG_EVIDENCE_RANK_LIMIT:-}"
       RAG_GENERATION_CONCURRENCY: "${RAG_GENERATION_CONCURRENCY:-1}"
       RAG_GENERATION_QUEUE_SIZE: "${RAG_GENERATION_QUEUE_SIZE:-32}"
@@ -59,6 +61,7 @@ services:
       - vector-db:/app/data/vector_db
       - hf-cache:/cache/huggingface
       - ./output:/app/output
+      - ./configs:/app/configs:ro
     healthcheck:
       test:
         - CMD

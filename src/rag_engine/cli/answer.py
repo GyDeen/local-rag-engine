@@ -1,8 +1,8 @@
 """Run structured answer generation for one development question.
 
-Builds the index once with ``python -m rag_engine.cli.index``, then ask:
+Builds the index once with ``python -m rag_engine.cli.index --config configs/default.json``, then ask:
 
-    PYTHONPATH=src python -m rag_engine.cli.answer "How do I restart the worker?"
+    PYTHONPATH=src python -m rag_engine.cli.answer --config configs/default.json "How do I restart the worker?"
 
 Requires a local Ollama server with the default model pulled:
 
@@ -20,24 +20,20 @@ from pathlib import Path
 from typing import Any
 
 from rag_engine.cli.errors import run_cli
-from rag_engine.cli.model_arguments import add_model_arguments
+from rag_engine.cli.model_arguments import (
+    add_config_argument,
+    add_model_arguments,
+    add_retrieval_arguments,
+    resolve_arguments,
+)
 from rag_engine.engine.llm.context import answer_reserve, prompt_fits
 from rag_engine.engine.llm.evidence import normalise_chunks
 from rag_engine.engine.llm.generation import build_ollama_final_answer, generate_answer
-from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, OLLAMA_MODEL, call_ollama_llm
+from rag_engine.engine.llm.llm_callers import call_ollama_llm
 from rag_engine.engine.llm.prompts import SYSTEM_PROMPT, build_user_prompt
-from rag_engine.engine.rerank.candidate import to_stored
-from rag_engine.engine.rerank.llm_reranker.callers import make_ollama_reranker
-from rag_engine.engine.rerank.llm_reranker.pipeline import MAX_SEARCH_ROUNDS
-from rag_engine.engine.retrieve.pipeline import retrieve_evidence
-from rag_engine.engine.vector_store.backends import open_database
+from rag_engine.engine.retrieve.evidence import to_stored
 from rag_engine.logging_config import configure_logging
 from rag_engine.settings import (
-    DEFAULT_COLLECTION_NAME,
-    DEFAULT_DATABASE_BACKEND,
-    DEFAULT_DATABASE_PATH,
-    DEFAULT_DOCS_ROOT,
-    DEFAULT_FILE_LIMIT,
     PROJECT_ROOT,
 )
 
@@ -52,11 +48,17 @@ def _file_versions(root: Path, pattern: str) -> list[tuple[str, int, int]]:
         raise FileNotFoundError(f"Cache version source does not exist: {root}")
     versions = []
     for path in sorted(root.rglob(pattern)):
-        if path.is_file():
-            stat = path.stat()
-            versions.append(
-                (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size)
-            )
+        if path.name.endswith((".lock", "-shm")):
+            continue
+        try:
+            if path.is_file():
+                stat = path.stat()
+                versions.append(
+                    (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size)
+                )
+        except FileNotFoundError:
+            # SQLite may checkpoint and remove its WAL between listing and stat.
+            continue
     return versions
 
 
@@ -66,22 +68,12 @@ def _answer_cache_key(arguments: argparse.Namespace) -> str:
     payload = {
         "format": CACHE_FORMAT_VERSION,
         "question": arguments.question,
-        "docs": _file_versions(DEFAULT_DOCS_ROOT, "*.md"),
+        "index": _file_versions(arguments.settings.retrieval.database_path, "*"),
         "code": _file_versions(Path(__file__).resolve().parents[1], "*.py"),
         "settings": {
-            "database_backend": arguments.database_backend,
-            "database_path": str(arguments.database_path.resolve()),
-            "collection": arguments.collection,
-            "embedding_model": arguments.embedding_model,
-            "reranker": arguments.reranker,
-            "cross_encoder_model": arguments.cross_encoder_model,
-            "model": arguments.model,
-            "host": arguments.host,
-            "context_length": arguments.context_length,
-            "file_limit": arguments.limit,
-            "chunk_limit": arguments.chunk_limit,
-            "evidence_rank_limit": arguments.evidence_rank_limit,
-            "max_rounds": arguments.max_rounds,
+            "retrieval": arguments.settings.retrieval.model_dump(mode="json"),
+            "database_path": str(arguments.settings.retrieval.database_path.resolve()),
+            "generation": arguments.settings.generation.model_dump(mode="json"),
         },
     }
     encoded = json.dumps(
@@ -95,7 +87,7 @@ def _load_cached_answer(key: str) -> dict[str, Any] | None:
         record = json.loads(
             (DEFAULT_ANSWER_CACHE_DIR / f"{key}.json").read_text(encoding="utf-8")
         )
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
     if not isinstance(record, dict) or record.get("key") != key:
         return None
@@ -141,48 +133,18 @@ def _save_cached_answer(key: str, result: dict[str, Any]) -> None:
 
 def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
+        allow_abbrev=False,
         description="Generate a structured answer for one question.",
     )
-    parser.add_argument("question", help="Question to submit to document retrieval.")
     parser.add_argument(
-        "--database-backend",
-        default=DEFAULT_DATABASE_BACKEND,
-        help="Registered vector database backend.",
+        "question", nargs="?", help="Question to submit to document retrieval."
     )
-    parser.add_argument(
-        "--database-path",
-        type=Path,
-        default=DEFAULT_DATABASE_PATH,
-        help="Path used by the selected vector database backend.",
-    )
-    parser.add_argument(
-        "--collection",
-        default=DEFAULT_COLLECTION_NAME,
-        help="Vector collection or index name.",
-    )
-    add_model_arguments(parser)
     parser.add_argument(
         "--model",
-        default=OLLAMA_MODEL,
-        help="Ollama model used for answering and optional LLM reranking.",
+        help="Ollama model used for answering.",
     )
-    parser.add_argument("--host", default=OLLAMA_HOST, help="Ollama server address.")
-    parser.add_argument("--context-length", type=int, default=16384)
-    parser.add_argument(
-        "--file-limit",
-        "--limit",
-        dest="limit",
-        type=int,
-        default=DEFAULT_FILE_LIMIT,
-        help="Maximum selected source files; multiple chunks per file are allowed.",
-    )
-    parser.add_argument("--chunk-limit", type=int, default=50)
-    parser.add_argument(
-        "--max-rounds",
-        type=int,
-        default=MAX_SEARCH_ROUNDS,
-        help="Maximum supplementary retrieval rounds; only used by --reranker llm.",
-    )
+    parser.add_argument("--host", help="Ollama server address.")
+    parser.add_argument("--context-length", type=int)
     parser.add_argument(
         "--fresh",
         action="store_true",
@@ -191,13 +153,42 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
             "overwrites the same cache entry so later repeats reuse it."
         ),
     )
+    add_config_argument(parser)
+    batch = parser.add_argument_group("Batch evaluation only")
+    batch.add_argument("--cases", type=Path)
+    batch.add_argument("--case-ids", nargs="+")
+    batch.add_argument("--input-results", type=Path, nargs="+")
+    batch.add_argument("--output-dir", type=Path)
     parser.add_argument(
-        "--evidence-rank-limit",
-        type=int,
-        default=None,
-        help="Legacy selection option. Answer generation always expands from rank one.",
+        "--database-backend",
+        help="Registered vector database backend.",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--database-path",
+        type=Path,
+        help="Path used by the selected vector database backend.",
+    )
+    parser.add_argument(
+        "--collection",
+        help="Vector collection or index name.",
+    )
+    add_model_arguments(parser)
+    add_retrieval_arguments(parser)
+    parser.add_argument(
+        "--file-limit",
+        "--limit",
+        dest="file_limit",
+        type=int,
+        help="Maximum selected source files; multiple chunks per file are allowed.",
+    )
+    args = parser.parse_args(argv)
+    if args.question is None:
+        if args.fresh:
+            parser.error("Batch evaluation requires --config and no --fresh")
+        return resolve_arguments(parser, args)
+    if args.cases or args.input_results or args.case_ids or args.output_dir:
+        parser.error("Batch options cannot accompany a single question")
+    return resolve_arguments(parser, args)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -205,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
 
     configure_logging()
     arguments = _parse_arguments(argv)
+    if arguments.question is None:
+        from rag_engine.cli.batch import answer_batch
+
+        return answer_batch(arguments)
     cache_key = _answer_cache_key(arguments)
     if arguments.fresh:
         print(
@@ -222,50 +217,25 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print("Answer cache miss; generating answer.", file=sys.stderr)
 
-    database = open_database(
-        backend=arguments.database_backend,
-        database_path=arguments.database_path,
-        collection_name=arguments.collection,
-    )
-
-    from sentence_transformers import SentenceTransformer
-
-    embedder = SentenceTransformer(arguments.embedding_model)
-
+    service = arguments.settings.build_service()
+    generation = arguments.settings.generation
     ollama_caller = partial(
         call_ollama_llm,
-        model=arguments.model,
-        host=arguments.host,
-        context_length=arguments.context_length,
-        max_new_tokens=answer_reserve(arguments.context_length),
+        model=generation.model,
+        host=generation.host,
+        context_length=generation.context_length,
+        max_new_tokens=answer_reserve(generation.context_length),
     )
     final_answer_fn = build_ollama_final_answer(ollama_caller)
 
-    llm_caller = None
-    if arguments.reranker == "llm":
-        llm_caller = make_ollama_reranker(
-            model=arguments.model,
-            host=arguments.host,
-            context_length=arguments.context_length,
-        )
-
-    fits = prompt_fits(arguments.model, arguments.context_length, SYSTEM_PROMPT)
-    retrieval = retrieve_evidence(
+    fits = prompt_fits(generation.model, generation.context_length, SYSTEM_PROMPT)
+    retrieval = service.retrieve_question(
+        arguments.question,
         evidence_fits=lambda candidates: fits(
             build_user_prompt(
                 arguments.question, normalise_chunks([to_stored(c) for c in candidates])
             )
         ),
-        query_text=arguments.question,
-        embedder=embedder,
-        database=database,
-        reranker=arguments.reranker,
-        chunk_limit=arguments.chunk_limit,
-        evidence_rank_limit=arguments.evidence_rank_limit,
-        file_limit=arguments.limit,
-        cross_encoder_model=arguments.cross_encoder_model,
-        llm_caller=llm_caller,
-        max_rounds=arguments.max_rounds,
     )
     result = generate_answer(
         question=arguments.question,
