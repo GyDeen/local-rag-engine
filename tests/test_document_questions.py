@@ -78,6 +78,7 @@ def test_ingest_index_and_question_without_labels_or_catalogue(tmp_path):
     (output / "debug/manifest.json").unlink()
     app = create_app(lambda: create_backend(service=service, retrieval_only=True))
     with TestClient(app) as client:
+        embedder.queries.clear()
         response = client.post(
             "/api/v1/ask", json={"question": "How do I check the motor?"}
         )
@@ -137,6 +138,7 @@ def test_document_metadata_controls_http_retrieval(tmp_path):
     with TestClient(
         create_app(lambda: create_backend(service=service, retrieval_only=True))
     ) as client:
+        embedder.queries.clear()
         response = client.post(
             "/api/v1/ask",
             json={

@@ -21,8 +21,8 @@ and exits before loading models. Paths in the file are relative to the working
 directory. Run from the repository root.
 
 [Default profile](configs/default.json) contains the bundled demo settings.
-[LinuxCNC](configs/linuxcnc.json) and [TechManualQA](configs/techmanualqa.json)
-also specify benchmark cases and output paths. Use a benchmark profile when
+The [benchmark configurations](docs/benchmarks.md#run-an-experiment-from-one-json-file)
+cover LinuxCNC, TechManualQA and its subsets, TechQA, PM209 and NFCorpus. Use a benchmark profile when
 running retrieval without a question.
 
 ## Local Python
@@ -50,9 +50,13 @@ PYTHONPATH=src python -m uvicorn rag_engine.serving.app:create_app --factory --h
 ```
 
 Indexing also downloads the embedding model when it is not cached. Runtime
-startup loads the reranker and retains models for repeated requests. Initial
-startup may take time. Press Ctrl+C to stop the HTTP app. Stop a separately
-launched Ollama process in its own terminal when finished.
+startup loads the configured models and runs two fixed retrieval queries through
+the worker pool before logging `Service ready`. Warmup discards the results and
+does not generate answers. A retrieval error aborts startup and closes the pools.
+Single-question CLI commands skip warmup.
+
+Press Ctrl+C to stop the HTTP app. Stop a separately launched Ollama process
+in its own terminal when finished.
 
 ## Serve your own documents
 
@@ -86,10 +90,9 @@ curl -X POST http://127.0.0.1:8000/api/v1/ask \
 For cited answers, start Ollama with the configured `OLLAMA_MODEL` and start the
 service with `RAG_RETRIEVAL_ONLY=0`. Send `"generate": false` to `/api/v1/ask` for
 evidence only. `/api/v1/retrieve` accepts the same request and always returns
-evidence only. Set `RAG_RERANKER=none` to keep the hybrid search order or
-`RAG_RERANKER=llm` for agentic reranking. Agentic reranking uses the configured
-Ollama model to rank evidence and propose follow-up searches if needed. It
-requires Ollama even in retrieval-only mode.
+evidence only. Set `retrieval.reranker` to `none` to keep Stage 1 order or
+`cross_encoder` to rerank the shortlist. Both modes work without Ollama when
+generation is disabled.
 
 ## Retrieval profiles
 
@@ -150,7 +153,7 @@ rank fusion merges duplicate chunk IDs and keeps different chunks from the
 same page eligible. The cross-encoder scores the first 25 fused candidates.
 It determines their final order using only its own scores.
 
-| Decision | CLI and benchmark | Service | Evaluation JSON under `generation` |
+| Decision | CLI and benchmark | Service | JSON under `retrieval` |
 | --- | --- | --- | --- |
 | Stage 1 depth per channel | `--chunk-limit` | 50 | `chunk_limit` |
 | Maximum chunks sent to the cross-encoder | `--rerank-limit` | `RAG_RERANK_LIMIT` | `rerank_limit` |
@@ -159,9 +162,9 @@ It determines their final order using only its own scores.
 Set the rerank limit at least as high as the requested ranking cutoff.
 With a positive weight, the runtime blends the normalized hybrid score with
 the sigmoid of the model score. Dense-only retrieval skips this blend.
-The LLM and hybrid-only paths ignore the cross-encoder limit.
+With reranking disabled, the cross-encoder limit is ignored.
 
-Use `--no-hybrid-search` or set `generation.hybrid_search` to `false` in
+Use `--no-hybrid-search` or set `retrieval.hybrid_search` to `false` in
 evaluation JSON to retrieve by dense similarity alone. Indexing writes an FTS5
 file (`lexical-<collection-id>.sqlite3`) in the Chroma database directory and
 updates it with each chunk batch. Hybrid search reopens that file across runs.
@@ -269,8 +272,8 @@ the sole built-in backend.
 
 Use `--chunk-limit` for Stage 1 depth, `--rerank-limit` for the cross-encoder shortlist, `--evidence-rank-limit` for
 the number of ranked anchors and `--expansion-radius` for neighbours per side.
-Use `--case-limit` to sample a benchmark batch. For the LLM judge, use `--reranker llm --llm-file-limit 2` to cap
-its selection at two source files.
+Use `--case-limit` to sample a benchmark batch. Set `retrieval.file_limit`
+to cap the number of sources selected for evidence.
 
 ## Retrieval-only service
 
@@ -297,7 +300,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/retrieve \
 
 This mode skips answer generation. `/api/v1/ask` and `/api/v1/resolve` return
 evidence with `answer` and `status` set to `null`. Hybrid search and cross-encoder
-reranking can run without Ollama. Agentic LLM reranking still uses Ollama.
+reranking can run without Ollama.
 
 ## Logging and errors
 
@@ -345,7 +348,7 @@ existing collection. After corpus changes, retain the previous index and build
 a replacement in a fresh path or collection. Keep the consumer's database path,
 collection, and embedding model consistent with the build. Indexing and CLI
 commands support path and collection options. For HTTP deployments without `RAG_CONFIG`, set `RAG_DATABASE_PATH`, `RAG_COLLECTION`, and
-`RAG_EMBEDDING_MODEL` to serve a different index. Use `RAG_RERANKER` to choose `none`, `cross_encoder`, or `llm`,
+`RAG_EMBEDDING_MODEL` to serve a different index. Use `RAG_RERANKER` to choose `none` or `cross_encoder`,
 and `RAG_CROSS_ENCODER_MODEL` to select the cross-encoder. Use matching model and collection settings for indexing and serving. With
 Compose, paths refer to files inside the container.
 

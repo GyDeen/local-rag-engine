@@ -210,17 +210,20 @@ collection and never reads the source documents.
 | `k`, `metrics` | Set the coverage cutoff and optional ranking metrics. LinuxCNC uses an empty list because its references identify sections. |
 | `limit`, `seed` | Use `null` to run every case. Set a smaller limit to sample reproducibly. |
 | `retrieval_workers`, `concurrent_requests` | Set worker count and maximum in-flight requests. Both must be 1 for generation. |
-| `warmup_requests` | For retrieval timing, `null` warms up one batch, `0` skips warmup and a positive value requests that many cases, capped at the sample size. Warmup is excluded from scores and timing. |
 | `pack_prompt` | Fit evidence into the generation context window without calling the model. Generation always packs the prompt. |
 | `generate`, `cosine` | Generate cited answers and optionally compare them with reference answers using the retrieval embedder. Cosine scoring requires generation. |
 
 For a retrieval run, use `python -m rag_engine.cli.retrieve --config "$profile"`.
-Override warmup for one run with `--warmup-requests 0`. Retrieval timing includes queue time and excludes scoring.
+Before timing begins, the runner sends the same two fixed retrieval queries as
+HTTP startup. These queries are independent of the dataset and do not count
+toward scores, latency or throughput. The report records their count in
+`summary.retrieval_timing.warmup_requests`. Retrieval timing includes worker
+queue time and excludes scoring.
 
 For an answer benchmark, change `benchmark.generate` to `true`, select a fresh
 `benchmark.output` and run `python -m rag_engine.cli.answer --config "$profile"`.
 The model, host and context length come from [default.json](../configs/default.json)
-unless you supply a `generation` section. Use `null` or `0` for warmup.
+unless you supply a `generation` section. Generation benchmarks skip retrieval warmup.
 
 ## Read the results
 

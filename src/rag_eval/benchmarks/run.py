@@ -17,11 +17,13 @@ from rag_engine.serving.concurrency.retrieval import (
     ConcurrencyRetrievalConfig,
     RetrievalPool,
 )
+from rag_engine.serving.warmup import warmup_retrieval
 from rag_eval import DEFAULT_EVALUATION_K
 from rag_eval.cases import load_question_cases
 from rag_eval.result_evaluation import (
     evaluate_result,
     page_metrics,
+    source_metrics,
     summarize_question_results,
 )
 
@@ -103,22 +105,20 @@ async def _run_retrieval_cases(
     )
     callers = asyncio.Semaphore(concurrent_requests)
 
-    async def retrieve_case(case: dict) -> tuple[dict, float]:
+    async def retrieve_case(question: str) -> tuple[dict, float]:
         async with callers:
             started = perf_counter()
-            response = await pool.run_call(partial(retrieve, case["question"]))
+            response = await pool.run_call(partial(retrieve, question))
             return response, perf_counter() - started
 
-    async def retrieve_batch(batch: list[dict]) -> list[tuple[dict, float]]:
-        async with asyncio.TaskGroup() as group:
-            jobs = [group.create_task(retrieve_case(case)) for case in batch]
-        return [job.result() for job in jobs]
-
     try:
-        warmup = cases[:concurrent_requests]
-        await retrieve_batch(warmup)
+        warmup_count = await warmup_retrieval(retrieve_case)
         started = perf_counter()
-        retrieved = await retrieve_batch(cases)
+        async with asyncio.TaskGroup() as group:
+            jobs = [
+                group.create_task(retrieve_case(case["question"])) for case in cases
+            ]
+        retrieved = [job.result() for job in jobs]
         elapsed = perf_counter() - started
     finally:
         await pool.close()
@@ -134,7 +134,7 @@ async def _run_retrieval_cases(
         "queries_per_second": len(cases) / elapsed,
         "p50_ms": statistics.median(latencies) * 1000,
         "p95_ms": latencies[ceil(0.95 * len(latencies)) - 1] * 1000,
-        "warmup_requests": len(warmup),
+        "warmup_requests": warmup_count,
     }
 
 
@@ -146,6 +146,31 @@ def load_cases(args: BenchmarkSettings) -> list[dict]:
     if not cases:
         raise ValueError("No evaluation cases found")
     return cases
+
+
+def _benchmark_settings(profile: Settings) -> dict:
+    """Record settings used by this run. Index construction is a separate operation."""
+    benchmark = profile.benchmark
+    retrieval = profile.retrieval
+    inactive = set()
+    if retrieval.reranker == "none":
+        inactive.update(
+            {"cross_encoder_model", "rerank_metadata", "rerank_limit", "dense_weight"}
+        )
+    elif not retrieval.hybrid_search:
+        inactive.add("dense_weight")
+
+    settings = {
+        "retrieval": retrieval.model_dump(mode="json", exclude=inactive),
+        "benchmark": benchmark.model_dump(mode="json"),
+    }
+    if benchmark.generate:
+        settings["generation"] = profile.generation.model_dump(mode="json")
+    elif benchmark.pack_prompt:
+        settings["generation"] = profile.generation.model_dump(
+            mode="json", include={"model", "context_length"}
+        )
+    return settings
 
 
 def run_benchmark(
@@ -175,15 +200,21 @@ def run_benchmark(
         ]
         timing = None
     summary = summarize_question_results(results)
-    if args.metrics:
-        summary["page_metrics"] = page_metrics(results, args.metrics)
+    page_names = tuple(
+        name for name in args.metrics if name.startswith(("Page@", "Recall@", "MRR@"))
+    )
+    source_names = tuple(name for name in args.metrics if name not in page_names)
+    if page_names:
+        summary["page_metrics"] = page_metrics(results, page_names)
+    if source_names:
+        summary["source_metrics"] = source_metrics(results, source_names)
     if timing is not None:
         summary["retrieval_timing"] = timing
     report = {
         "dataset": args.dataset,
         "application_path": "RagService.retrieve_question",
         "summary": summary,
-        "settings": profile.model_dump(mode="json"),
+        "settings": _benchmark_settings(profile),
         "results": results,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

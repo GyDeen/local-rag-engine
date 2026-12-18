@@ -415,6 +415,7 @@ def test_profile_replays_retrieval_across_cli_app_and_evaluation(
 
     from rag_engine.cli import index, retrieve
     from rag_engine.serving.concurrency.backend import _load_service, _server_settings
+    from rag_engine.serving.warmup import WARMUP_QUERIES
 
     deps = runtime_dependencies
     question = deps.questions[0]
@@ -456,6 +457,7 @@ def test_profile_replays_retrieval_across_cli_app_and_evaluation(
     assert (
         retrieve.main([question, "--config", str(path), "--output", str(single)]) == 0
     )
+    assert deps.database.search.call_count == 1
     service = asyncio.run(_load_service(_server_settings(), retrieval_only=True))
     assert service.options.rerank_limit == 7
     app = service.ask(question)
@@ -475,10 +477,10 @@ def test_profile_replays_retrieval_across_cli_app_and_evaluation(
     assert deps.encoder_factory.call_count == 3
     assert all(c.args == ("test-model",) for c in deps.encoder_factory.call_args_list)
     assert all(c.kwargs["limit"] == 11 for c in deps.database.search.call_args_list)
-    assert all(
-        c.args[0] == [(question, deps.database.search.return_value[0].text)]
-        for c in deps.cross_encoder.predict.call_args_list
-    )
+    assert [c.args[0] for c in deps.cross_encoder.predict.call_args_list] == [
+        [(query, deps.database.search.return_value[0].text)]
+        for query in (question, question, *WARMUP_QUERIES, question)
+    ]
     with pytest.raises(FileExistsError):
         retrieve.main(["--config", str(path)])
     assert deps.encoder_factory.call_count == 3
@@ -604,7 +606,12 @@ def test_benchmark_saves_effective_overrides(runtime_dependencies, tmp_path):
     assert settings["benchmark"]["cases"] == str(cases)
     assert settings["benchmark"]["output"] == str(output)
     assert settings["retrieval"]["hybrid_search"] is True
-    assert settings["retrieval"]["rerank_limit"] == 7
+    assert retrieve._parse_arguments(flags).settings.retrieval.rerank_limit == 7
+    assert set(settings) == {"retrieval", "benchmark"}
+    assert (
+        not {"rerank_limit", "cross_encoder_model", "rerank_metadata", "dense_weight"}
+        & settings["retrieval"].keys()
+    )
     assert settings["retrieval"]["chunk_limit"] == 50
     assert settings["retrieval"]["reranker"] == "none"
     assert set(report["summary"]["page_metrics"]) == {"Page@1"}
@@ -815,3 +822,76 @@ def test_sparse_file_uses_same_database_as_explicit_baseline(tmp_path, monkeypat
         load_config(path).retrieval.database_path.resolve()
         == load_config(baseline).retrieval.database_path.resolve()
     )
+
+
+@pytest.mark.parametrize(
+    "dataset",
+    [
+        "linuxcnc",
+        "techmanualqa",
+        "techqa",
+        "techqa-496",
+        "nfcorpus",
+        "pm209",
+        "makita",
+        "techmanualqa-three-shortest",
+    ],
+)
+def test_bundled_benchmarks_expose_all_controls(dataset):
+    from rag_engine.runtime.config import BenchmarkSettings, load_config
+
+    path = Path("configs") / f"{dataset}.json"
+    data = json.loads(path.read_text())
+    assert data["benchmark"].keys() == BenchmarkSettings.model_fields.keys()
+    assert load_config(path).benchmark.model_dump(mode="json") == data["benchmark"]
+
+
+def test_benchmark_warmup_is_untimed_and_unscored(runtime_dependencies, tmp_path):
+    from rag_engine.cli import retrieve
+    from rag_engine.serving.warmup import WARMUP_QUERIES
+
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text(
+        "\n".join(json.dumps({"question": f"Question {i}?"}) for i in range(3))
+    )
+    path = tmp_path / "config.json"
+    data = json.loads(Path("configs/linuxcnc.json").read_text())
+    output = tmp_path / "report.json"
+    data["benchmark"].update(
+        cases=str(cases), output=str(output), concurrent_requests=2
+    )
+    path.write_text(json.dumps(data))
+    assert retrieve.main(["--config", str(path)]) == 0
+    expected = len(WARMUP_QUERIES)
+    calls = runtime_dependencies.encoder.encode.call_args_list
+    assert tuple(call.args[0] for call in calls[:expected]) == WARMUP_QUERIES
+    report = json.loads(output.read_text())
+    assert report["summary"]["retrieval_timing"]["warmup_requests"] == expected
+    assert len(report["results"]) == 3
+    assert runtime_dependencies.database.search.call_count == 3 + expected
+
+
+def test_benchmark_report_includes_only_active_generation_fields(tmp_path):
+    from rag_engine.runtime.config import load_config
+    from rag_eval.benchmarks.run import _benchmark_settings
+
+    path = tmp_path / "config.json"
+    data = json.loads(Path("configs/techmanualqa.json").read_text())
+    data["generation"] = {
+        "model": "demo",
+        "host": "http://demo",
+        "context_length": 4096,
+    }
+    for mode, keys in [
+        (None, set()),
+        ("pack_prompt", {"model", "context_length"}),
+        ("generate", set(data["generation"])),
+    ]:
+        data["benchmark"].update(
+            generate=mode == "generate", pack_prompt=mode == "pack_prompt"
+        )
+        path.write_text(json.dumps(data))
+        settings = _benchmark_settings(load_config(path))
+        assert set(settings.get("generation", {})) == keys
+        assert "index" not in settings and "evaluation" not in settings
+        assert settings["retrieval"]["rerank_limit"] == 25

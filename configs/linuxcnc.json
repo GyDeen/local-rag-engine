@@ -20,7 +20,6 @@
     "seed": 42,
     "retrieval_workers": 1,
     "concurrent_requests": 1,
-    "warmup_requests": null,
     "pack_prompt": false,
     "generate": false,
     "cosine": false

@@ -17,6 +17,7 @@ from rag_engine.engine.llm import llm_callers
 from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
 from rag_engine.engine.vector_store.database_metadata_model import Chunk
+from rag_engine.exceptions import RetrievalError
 from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings
 from rag_engine.runtime.service import question_result
 from rag_engine.serving import answers as question_answers
@@ -31,6 +32,7 @@ from rag_engine.serving.concurrency import (
 )
 from rag_engine.serving.concurrency import backend as backend_module
 from rag_engine.serving.models import RetrieveResponse
+from rag_engine.serving.warmup import WARMUP_QUERIES
 
 HTTP_ENV = {"versions": {"core": "1.11.0"}, "locale": "en-US"}
 
@@ -98,6 +100,8 @@ def test_http_retrieval_runs_four_workers_and_rejects_overflow(
         release = threading.Event()
 
         def retrieve(question, *, filters=None):
+            if question in WARMUP_QUERIES:
+                return service.ask(question)
             code = question.split()[-1]
             loop.call_soon_threadsafe(entered[code].set)
             if not release.wait(5):
@@ -428,7 +432,7 @@ def runtime_service():
         )
     embedder = Mock()
     embedder.encode.side_effect = lambda query, **kwargs: SimpleNamespace(
-        tolist=lambda: ["abcd".index(query[-1])]
+        tolist=lambda: [0 if query in WARMUP_QUERIES else "abcd".index(query[-1])]
     )
     database = Mock()
     database.search.side_effect = lambda **kwargs: [chunks[kwargs["query"][0]]]
@@ -463,7 +467,7 @@ def test_http_repeated_resolve_generates_each_answer(runtime_service, monkeypatc
         ]
         assert client.get("/health/ready").json()["inference_ready"] is True
     assert generator.call_count == 2
-    assert runtime.database.search.call_count == 2
+    assert runtime.database.search.call_count == len(WARMUP_QUERIES) + 2
 
 
 def test_http_reuses_runtime_and_retrieves_while_generations_are_busy(
@@ -557,7 +561,7 @@ def test_http_reuses_runtime_and_retrieves_while_generations_are_busy(
                     )
                     assert fourth.status_code == 503
                     assert "queue is full" in fourth.json()["detail"]
-                    assert runtime.database.search.call_count == 5
+                    assert runtime.database.search.call_count == len(WARMUP_QUERIES) + 5
                     assert not started["c"].is_set()
                     assert app.state.backend is retained
                 finally:
@@ -601,6 +605,8 @@ def test_resolve_uses_only_question_for_retrieval_and_passes_report_to_generatio
     service = RagService(runtime, options)
     app = create_app(lambda: create_backend(service=service))
     with TestClient(app) as client:
+        runtime.embedder.encode.reset_mock()
+        runtime.rerank_strategy.rerank.reset_mock()
         response = client.post("/api/v1/resolve", json=report)
     assert response.status_code == 200
     assert response.json()["evidence"][0]["path"] == "a.md"
@@ -790,6 +796,48 @@ def test_http_rejects_removed_reranker_before_loading(monkeypatch):
         backend_module._server_settings()
 
 
+def test_warmup_precedes_readiness(runtime_service):
+    runtime, options = runtime_service
+    service = RagService(runtime, options)
+    app = create_app(lambda: create_backend(service=service, retrieval_only=True))
+    search = runtime.database.search.side_effect
+
+    def check_startup(**kwargs):
+        assert app.state.phase == "starting"
+        assert app.state.backend is None
+        return search(**kwargs)
+
+    runtime.database.search.side_effect = check_startup
+    with TestClient(app) as client:
+        assert client.get("/health/ready").status_code == 200
+        assert (
+            tuple(c.args[0] for c in runtime.embedder.encode.call_args_list)
+            == WARMUP_QUERIES
+        )
+
+
+def test_failed_warmup_closes_backend_before_readiness(runtime_service, monkeypatch):
+    runtime, options = runtime_service
+    service = RagService(runtime, options)
+    runtime.database.search.side_effect = RuntimeError("index unavailable")
+    closed = []
+    close = backend_module.GenerationBackend.close
+
+    async def record_close(backend):
+        await close(backend)
+        closed.append(backend)
+
+    monkeypatch.setattr(backend_module.GenerationBackend, "close", record_close)
+    app = create_app(lambda: create_backend(service=service))
+    with pytest.raises(RetrievalError, match="Candidate retrieval failed") as failure:
+        with TestClient(app):
+            pytest.fail("Warmup failure must prevent startup")
+    assert str(failure.value.__cause__) == "index unavailable"
+    assert len(closed) == 1
+    assert app.state.backend is None
+    assert app.state.phase == "stopped"
+
+
 def test_preload_failure_prevents_startup(runtime_service, monkeypatch):
     runtime, _options = runtime_service
     monkeypatch.setattr(RagRuntime, "load", Mock(return_value=runtime))
@@ -858,6 +906,7 @@ def test_request_id_reaches_retrieval_and_generation_workers(
     monkeypatch.setattr(question_answers, "call_ollama_llm", generate)
     app = create_app(lambda: create_backend(service=RagService(runtime, options)))
     with TestClient(app) as client:
+        observed.clear()
         for code in ("a", "b"):
             response = client.post(
                 "/api/v1/resolve",

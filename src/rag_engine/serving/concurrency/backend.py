@@ -24,6 +24,7 @@ from rag_engine.serving.backend import (
     ServiceUnavailableError,
 )
 from rag_engine.serving.models import QuestionResponse
+from rag_engine.serving.warmup import warmup_retrieval
 from rag_engine.settings import DEFAULT_CONTEXT_LENGTH
 
 from .generation import (
@@ -240,6 +241,8 @@ async def create_backend(
         **settings.generation.model_dump(),
     )
     try:
+        logger.info("Warming up retrieval")
+        await warmup_retrieval(partial(backend.ask, generate=False))
         yield backend
     finally:
         await backend.close()

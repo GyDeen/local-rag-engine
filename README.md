@@ -11,15 +11,15 @@ searches across documents using BGE-M3 and BM25, then scores the top 25 chunks
 with ModernBERT and their section headings. The goal is to put the correct page
 first and keep it within the first three distinct pages when the top hit is wrong.
 
-| Manual unknown | Questions | Page@1, hybrid → reranked | Page Hit@3, hybrid → reranked |
+| Manual unknown | Scored questions | Page@1 | Page Hit@3 |
 | --- | ---: | ---: | ---: |
-| TechManualQA | 594 | 68.7% → **83.3%** | 88.4% → **94.4%** |
-| PM209, OCR text | 3,925 | 54.3% → **70.5%** | 74.0% → **84.7%** |
+| TechManualQA · page-bounded index | 594 | **83.33%** | **94.44%** |
+| PM209 · 512-token OCR index | 3,924 | **70.49%** | **84.07%** |
 
-These are saved page-retrieval experiments. The current defaults use the winning
-TechManualQA ranking policy with a newer tokenizer-based index and a larger model
-window. That exact combination still needs a full benchmark run. On the two
-short-document benchmarks, hybrid search alone won at ranks one and three.
+On TechManualQA, adding ModernBERT to hybrid retrieval raised Page@1 from
+68.69% to 83.33%. On TechQA Full, ModernBERT led at rank one (50.00%),
+while blending in the hybrid score led at rank three (70.00%).
+See [selected runs and published baselines](docs/benchmark-results/README.md).
 
 [Setup choices](SETUP.md#retrieval-profiles) · [Ablations and limitations](docs/benchmark-results/README.md#manual-retrieval-ablations) · [Run an evaluation](docs/benchmarks.md)
 
@@ -30,7 +30,7 @@ short-document benchmarks, hybrid search alone won at ranks one and three.
 - **Structure-aware indexing** with token budgets for Markdown chunks and
   document metadata filters for searches such as product or revision.
 - **Hybrid evidence retrieval** combining BM25 keyword search and dense vector
-  search. Each query can use a cross-encoder or an LLM-driven reranker.
+  search. An optional cross-encoder reranks the shortlist.
 - **Cited answers** through Ollama, including questions with optional alarm
   context. The API can also return evidence on its own.
 - **Offline evaluation** of retrieval and generated answers against labeled
@@ -44,7 +44,7 @@ short-document benchmarks, hybrid search alone won at ranks one and three.
 | Ingestion | Docling | Converts PDF, Word, and HTML into Markdown. |
 | Embeddings and reranking | Sentence Transformers | Uses BGE-M3 for embeddings and a ModernBERT cross-encoder by default. |
 | Search indexes | Chroma and SQLite FTS5 | Chroma stores embeddings, chunk text, and metadata. SQLite FTS5 ranks keyword matches with BM25. |
-| Local LLM | Ollama, with Qwen3 4B by default | Runs answer generation and agentic reranking. |
+| Local LLM | Ollama, with Qwen3 4B by default | Generates answers and optionally judges them during evaluation. |
 | Deployment | Docker and Compose | Run the API and Ollama together locally. |
 
 ## Architecture
