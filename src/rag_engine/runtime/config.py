@@ -138,7 +138,12 @@ class BenchmarkSettings(BaseModel):
     output: Path
     k: PositiveInt = 5
     metrics: tuple[
-        Annotated[str, Field(pattern=r"^(Page@1|Recall@[1-9][0-9]*|MRR@[1-9][0-9]*)$")],
+        Annotated[
+            str,
+            Field(
+                pattern=r"^(Page@1|(Recall|MRR|Hit|SourceRecall|SourceMRR|nDCG)@[1-9][0-9]*)$"
+            ),
+        ],
         ...,
     ] = ()
     seed: int = 42

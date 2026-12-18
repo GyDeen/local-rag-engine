@@ -1,6 +1,7 @@
 """Score and summarize document-question results."""
 
 import statistics
+from math import log2
 
 from rag_eval.cosine.result_evaluation import (
     evaluate_output_files,
@@ -36,6 +37,10 @@ def page_metrics(results: list[dict], metrics: tuple[str, ...]) -> dict:
             else:
                 score = sum(rank <= k for rank in ranks) / len(gold)
             values.append(score)
+    return _means(scores)
+
+
+def _means(scores: dict[str, list[float]]) -> dict:
     return {
         name: {
             "mean": statistics.mean(values) if values else None,
@@ -43,6 +48,47 @@ def page_metrics(results: list[dict], metrics: tuple[str, ...]) -> dict:
         }
         for name, values in scores.items()
     }
+
+
+def source_metrics(results: list[dict], metrics: tuple[str, ...]) -> dict:
+    """Score distinct documents in rank order, excluding questions without gold sources."""
+
+    def dcg(grades: list[int]) -> float:
+        return sum(
+            (2**grade - 1) / log2(rank + 1) for rank, grade in enumerate(grades, 1)
+        )
+
+    scores = {name: [] for name in metrics}
+    for row in results:
+        gold = {
+            ref["source"]: ref.get("grade", 1)
+            for ref in row["references"]
+            if ref.get("grade", 1) > 0
+        }
+        if not gold:
+            continue
+        sources = dict.fromkeys(
+            chunk["source"] for chunk in row["application"]["ranked_chunks"]
+        )
+        grades = [gold.get(source, 0) for source in sources]
+        for name, values in scores.items():
+            metric, depth = name.split("@")
+            cutoff = int(depth)
+            top = grades[:cutoff]
+            if metric == "Hit":
+                value = int(any(top))
+            elif metric == "SourceRecall":
+                value = sum(grade > 0 for grade in top) / len(gold)
+            elif metric == "SourceMRR":
+                value = next(
+                    (1 / rank for rank, grade in enumerate(top, 1) if grade), 0
+                )
+            elif metric == "nDCG":
+                value = dcg(top) / dcg(sorted(gold.values(), reverse=True)[:cutoff])
+            else:
+                raise ValueError(f"Unknown source metric {name}")
+            values.append(value)
+    return _means(scores)
 
 
 def summarize_question_results(results: list[dict]) -> dict:
@@ -101,5 +147,6 @@ __all__ = [
     "evaluate_result",
     "reference_coverage",
     "page_metrics",
+    "source_metrics",
     "summarize_question_results",
 ]
