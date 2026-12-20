@@ -60,10 +60,10 @@ def test_only_batch_cli_can_import_offline_evaluation():
     "module",
     [
         "rag_engine.cli",
-        "rag_engine.cli.index",
+        "rag_index",
         "rag_engine.cli.retrieve",
         "rag_engine.cli.answer",
-        "rag_engine.cli.ingest",
+        "rag_index.ingestion",
         "rag_eval.benchmarks.prepare",
     ],
 )
@@ -81,6 +81,10 @@ try:
     runpy.run_module(sys.argv[0], run_name='__main__')
 except SystemExit as error:
     assert error.code == 0
+if sys.argv[0] in ('rag_index', 'rag_index.ingestion'):
+    assert 'rag_engine' not in sys.modules
+if sys.argv[0].startswith('rag_engine.'):
+    assert 'rag_index' not in sys.modules
 assert 'fastapi' not in sys.modules
 assert 'sentence_transformers' not in sys.modules
 assert 'chromadb' not in sys.modules
@@ -95,3 +99,20 @@ assert 'chromadb' not in sys.modules
     )
     assert result.returncode == 0, result.stderr
     assert "usage:" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("package", "allowed"),
+    [
+        ("rag_common", set()),
+        ("rag_storage", {"rag_common"}),
+        ("rag_index", {"rag_common", "rag_storage"}),
+        ("rag_engine", {"rag_common", "rag_storage", "rag_eval"}),
+    ],
+)
+def test_indexing_and_query_dependencies(package, allowed):
+    for path in (SOURCE_ROOT / package).rglob("*.py"):
+        for module in _imported_modules(path):
+            dependency = module.partition(".")[0]
+            if dependency.startswith("rag_") and dependency != package:
+                assert dependency in allowed, f"{path} imports {module}"

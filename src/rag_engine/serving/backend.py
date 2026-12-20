@@ -3,14 +3,14 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
-from rag_engine.exceptions import (
+from rag_common.exceptions import (
     ServiceBusyError as ServiceBusyError,
 )
 from rag_common.exceptions import (
     ServiceUnavailableError as ServiceUnavailableError,
 )
 from rag_engine.serving.models import QuestionResponse
+from rag_storage.models import SearchFilters
 
 
 @dataclass(frozen=True, slots=True)

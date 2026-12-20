@@ -6,8 +6,7 @@ from functools import cache
 
 from rag_common.settings import DEFAULT_EXPANSION_RADIUS, validate_expansion_radius
 from rag_engine.engine.retrieve.evidence import Evidence
-from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
-from rag_engine.settings import DEFAULT_EXPANSION_RADIUS, validate_expansion_radius
+from rag_storage.models import Chunk, SearchFilters
 
 EvidenceFits = Callable[[list[Evidence]], bool]
 Lookup = Callable[[str], Chunk | None]

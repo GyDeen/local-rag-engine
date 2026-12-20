@@ -6,7 +6,7 @@ import pytest
 
 from rag_engine.cli import retrieve as cli
 from rag_engine.engine.retrieve import retrieve_evidence
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
+from rag_storage.models import Chunk
 
 
 def _chunk(chunk_id: str, source_path: str, section: str, start: int = 0) -> Chunk:

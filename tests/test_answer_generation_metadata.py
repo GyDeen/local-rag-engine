@@ -6,7 +6,7 @@ from rag_engine.engine.llm.generation import (
 )
 from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
+from rag_storage.models import Chunk
 
 
 def _retrieval() -> RetrievalResult:

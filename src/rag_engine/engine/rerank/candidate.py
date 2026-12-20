@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
+from rag_storage.models import Chunk
 
 
 @dataclass(slots=True)

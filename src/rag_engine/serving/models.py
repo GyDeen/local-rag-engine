@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, Field
 
-from rag_engine.engine.vector_store.database_metadata_model import (
+from rag_storage.models import (
     FilterValue,
     MetadataKey,
 )

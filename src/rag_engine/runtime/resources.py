@@ -18,6 +18,10 @@ from rag_common.settings import (
     RERANKERS,
     RerankMetadata,
 )
+from rag_engine.engine.rerank.base import RerankStrategy
+from rag_engine.engine.rerank.factory import create_rerank_strategy
+from rag_storage.backends import open_database
+from rag_storage.base import ChunkSearch
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -74,6 +78,7 @@ class RagRuntime:
             backend=database_backend,
             database_path=database_path,
             collection_name=collection,
+            expected_embedding_model=embedding_model,
         )
         from sentence_transformers import SentenceTransformer
 

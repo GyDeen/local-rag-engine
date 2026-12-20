@@ -33,6 +33,9 @@ from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
 from rag_engine.serving.app import create_app
 from rag_engine.serving.backend import BackendHealth
 from rag_engine.serving.models import QuestionResponse
+from rag_index.builder import create_database
+from rag_storage import backends
+from rag_storage.chroma import ChromaDatabaseAdapter
 
 
 @pytest.fixture
@@ -112,7 +115,7 @@ def test_database_driver_failure_has_a_typed_cause():
     collection.query.side_effect = cause
     client = Mock()
     client.get_collection.return_value = collection
-    from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
+    from rag_storage.models import SearchFilters
 
     with pytest.raises(DatabaseError) as caught:
         ChromaDatabaseAdapter(client).search([1.0], SearchFilters())

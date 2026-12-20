@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
+from rag_storage.models import Chunk
 
 
 @dataclass(frozen=True, slots=True)

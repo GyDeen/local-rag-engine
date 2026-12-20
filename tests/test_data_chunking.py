@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rag_engine.engine.vector_store.data_chunking import chunk_markdown_file
-from rag_engine.engine.vector_store.metadata_extraction import MetadataFieldRule
+from rag_index.chunking import chunk_markdown_file
+from rag_index.metadata_extraction import MetadataFieldRule
 
 
 class MarkdownChunkingTests(unittest.TestCase):

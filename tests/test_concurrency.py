@@ -32,6 +32,7 @@ from rag_engine.serving.concurrency import (
 from rag_engine.serving.concurrency import backend as backend_module
 from rag_engine.serving.models import RetrieveResponse
 from rag_engine.serving.warmup import WARMUP_QUERIES
+from rag_storage.models import Chunk
 
 HTTP_ENV = {"versions": {"core": "1.11.0"}, "locale": "en-US"}
 
@@ -886,7 +887,7 @@ def test_ollama_preload_and_queries_keep_the_model_but_not_chat_history(monkeypa
 def test_request_id_reaches_retrieval_and_generation_workers(
     runtime_service, monkeypatch
 ):
-    from rag_engine.logging_config import request_id
+    from rag_common.logging_config import request_id
 
     runtime, options = runtime_service
     observed = []

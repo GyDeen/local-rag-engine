@@ -10,7 +10,8 @@ from rag_common.model_arguments import (
     add_retrieval_arguments,
     resolve_arguments,
 )
-from rag_engine.engine.vector_store.backends import (
+from rag_engine.runtime.service import build_service
+from rag_storage.backends import (
     available_database_backends,
 )
 from rag_storage.models import Chunk
@@ -102,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
         from rag_engine.cli.batch import retrieve_batch
 
         return retrieve_batch(arguments)
-    service = arguments.settings.build_service()
+    service = build_service(arguments.settings)
     retrieval = service.retrieve_question(arguments.question)
     output = {
         "question": arguments.question,

@@ -9,7 +9,7 @@ from rag_engine.engine.parse_input.input_processing import (
     prepare_retrieval,
 )
 from rag_engine.engine.retrieve import retrieve_evidence
-from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
+from rag_storage.models import SearchFilters
 
 
 def test_free_form_preparation_needs_only_question_text():
@@ -30,7 +30,7 @@ def test_preparation_requires_question_text():
 
 
 def test_custom_values_create_explicit_database_filters():
-    from rag_engine.engine.vector_store.Chroma_API import ChromaDatabaseAdapter
+    from rag_storage.chroma import ChromaDatabaseAdapter
 
     filters = SearchFilters({"product": "kettle", "retired": False})
     assert ChromaDatabaseAdapter._extract_filters(filters) == {

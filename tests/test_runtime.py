@@ -13,8 +13,8 @@ from unittest.mock import Mock
 import pytest
 
 from rag_engine.engine.rerank.base import RerankStrategy
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings, resources
+from rag_storage.models import Chunk
 
 
 @pytest.fixture
@@ -286,7 +286,7 @@ def test_package_import_does_not_import_model_or_database_libraries():
 
 
 def test_evaluation_config_preserves_question_batch_path_and_cutoff(tmp_path):
-    from rag_engine.runtime.config import load_config
+    from rag_common.config import load_config
 
     path = tmp_path / "config.json"
     path.write_text(
@@ -413,9 +413,10 @@ def test_profile_replays_retrieval_across_cli_app_and_evaluation(
 ):
     import asyncio
 
-    from rag_engine.cli import index, retrieve
+    from rag_engine.cli import retrieve
     from rag_engine.serving.concurrency.backend import _load_service, _server_settings
     from rag_engine.serving.warmup import WARMUP_QUERIES
+    from rag_index import cli as index
 
     deps = runtime_dependencies
     question = deps.questions[0]
@@ -496,7 +497,7 @@ def test_profile_replays_retrieval_across_cli_app_and_evaluation(
     ],
 )
 def test_invalid_profile_fails_before_runtime_load(tmp_path, changes):
-    from rag_engine.runtime.config import load_config
+    from rag_common.config import load_config
 
     profile = json.loads(Path("configs/linuxcnc.json").read_text())
     profile["retrieval"].update(changes)
@@ -507,7 +508,8 @@ def test_invalid_profile_fails_before_runtime_load(tmp_path, changes):
 
 
 def test_profile_overrides_preserve_other_settings(tmp_path, monkeypatch):
-    from rag_engine.cli import answer, index, retrieve
+    from rag_engine.cli import answer, retrieve
+    from rag_index import cli as index
 
     monkeypatch.setenv("RAG_RERANK_LIMIT", "invalid")
     data = json.loads(Path("configs/techmanualqa.json").read_text())
@@ -684,7 +686,8 @@ def test_batch_never_starts_generation_even_with_output_override(tmp_path, monke
 
 @pytest.mark.parametrize("command", ["index", "retrieve", "answer"])
 def test_cli_requires_selected_file(command, monkeypatch, tmp_path, capsys):
-    from rag_engine.cli import answer, index, retrieve
+    from rag_engine.cli import answer, retrieve
+    from rag_index import cli as index
 
     module = {"index": index, "retrieve": retrieve, "answer": answer}[command]
     argv = [] if command == "index" else ["Question?"]
@@ -775,7 +778,7 @@ def test_config_rejects_retired_search_options(field):
 
 
 def test_index_metadata_paths_follow_file_and_cli_precedence(tmp_path, monkeypatch):
-    from rag_engine.cli import index
+    from rag_index import cli as index
 
     path = tmp_path / "config.json"
     data = {
@@ -795,7 +798,7 @@ def test_index_metadata_paths_follow_file_and_cli_precedence(tmp_path, monkeypat
 
 
 def test_index_rejects_invalid_overlap_before_loading_models(capsys):
-    from rag_engine.cli import index
+    from rag_index import cli as index
 
     with pytest.raises(SystemExit):
         index._parse_arguments(
@@ -812,7 +815,7 @@ def test_index_rejects_invalid_overlap_before_loading_models(capsys):
 
 
 def test_sparse_file_uses_same_database_as_explicit_baseline(tmp_path, monkeypatch):
-    from rag_engine.runtime.config import load_config
+    from rag_common.config import load_config
 
     baseline = Path("configs/default.json").resolve()
     path = tmp_path / "sparse.json"
@@ -838,7 +841,7 @@ def test_sparse_file_uses_same_database_as_explicit_baseline(tmp_path, monkeypat
     ],
 )
 def test_bundled_benchmarks_expose_all_controls(dataset):
-    from rag_engine.runtime.config import BenchmarkSettings, load_config
+    from rag_common.config import BenchmarkSettings, load_config
 
     path = Path("configs") / f"{dataset}.json"
     data = json.loads(path.read_text())
@@ -872,7 +875,7 @@ def test_benchmark_warmup_is_untimed_and_unscored(runtime_dependencies, tmp_path
 
 
 def test_benchmark_report_includes_only_active_generation_fields(tmp_path):
-    from rag_engine.runtime.config import load_config
+    from rag_common.config import load_config
     from rag_eval.benchmarks.run import _benchmark_settings
 
     path = tmp_path / "config.json"

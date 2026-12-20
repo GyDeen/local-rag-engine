@@ -7,7 +7,7 @@ as LLM-readable text, and builds document references from chunk metadata
 
 from typing import Any, Dict, List
 
-from rag_engine.engine.vector_store.database_metadata_model import require_chunk_text
+from rag_storage.models import require_chunk_text
 
 UNKNOWN = "I don't know"
 

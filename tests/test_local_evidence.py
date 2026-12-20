@@ -2,7 +2,7 @@ from dataclasses import replace
 
 from rag_engine.engine.llm.context import answer_reserve, prompt_fits
 from rag_engine.engine.retrieve.locality import expand_local
-from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
+from rag_storage.models import Chunk, SearchFilters
 
 
 def chunk(index, text, start):
@@ -78,7 +78,7 @@ def test_generation_selects_reranked_anchor_and_fetches_unretrieved_neighbors(tm
     from unittest.mock import Mock
 
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
-    from rag_engine.engine.vector_store.base import ChunkStore
+    from rag_storage.base import ChunkStore
 
     chunks = [chunk(i, str(i), i) for i in range(4)]
     database = Mock(spec=ChunkStore)

@@ -6,12 +6,12 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from rag_engine.engine.vector_store.backends import open_database
-from rag_engine.engine.vector_store.create_database import create_database
-from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
-from rag_engine.ingestion import ingest_documents
 from rag_eval.benchmarks.run import _run_case
 from rag_eval.result_evaluation import reference_coverage
+from rag_index.builder import create_database
+from rag_index.ingestion import ingest_documents
+from rag_storage.backends import open_database
+from rag_storage.models import SearchFilters
 
 
 class Embedder:
@@ -94,7 +94,7 @@ def test_ingest_can_publish_into_a_prepared_corpus(tmp_path):
 
 
 def test_provenance_survives_cross_page_expansion(tmp_path):
-    from rag_engine.engine.vector_store.data_chunking import chunk_documents
+    from rag_index.chunking import chunk_documents
 
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -130,7 +130,7 @@ def test_provenance_survives_cross_page_expansion(tmp_path):
         token_counter=lambda value: len(value.split()),
     )
     from rag_engine.engine.retrieve.locality import expand_local
-    from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
+    from rag_storage.models import SearchFilters
 
     for index, item in enumerate(chunks):
         assert item.chunk_id == f"manual.pdf.md#{index}"
@@ -254,8 +254,8 @@ def test_packed_pages_follow_visible_text_after_index_round_trip(tmp_path):
 
 
 def test_chunks_cannot_span_multiple_pages():
-    from rag_engine.engine.vector_store.database_metadata_model import Chunk
-    from rag_engine.exceptions import SourceDocumentError
+    from rag_common.exceptions import SourceDocumentError
+    from rag_storage.models import Chunk
 
     with pytest.raises(SourceDocumentError, match="single page"):
         Chunk(
@@ -274,7 +274,7 @@ def test_chunks_cannot_span_multiple_pages():
 
 @pytest.mark.parametrize("second_start", [2, 5])
 def test_invalid_page_spans_rejected_before_storage(tmp_path, second_start):
-    from rag_engine.engine.vector_store.data_chunking import chunk_markdown_file
+    from rag_index.chunking import chunk_markdown_file
 
     path = tmp_path / "manual.md"
     path.write_text("abcdef")

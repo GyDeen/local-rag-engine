@@ -10,8 +10,7 @@ from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.engine.rerank.candidate import build_rerank_candidates
 from rag_engine.engine.retrieve.evidence import Evidence, to_stored
 from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
-from rag_engine.exceptions import SourceDocumentError
+from rag_storage.models import Chunk
 
 LONG_TEXT = "Documented procedure for the queue transfer. " * 8
 
@@ -100,8 +99,8 @@ def test_cross_encoder_reranker_scores_and_sorts(monkeypatch):
 
 
 def test_cross_encoder_checks_the_complete_input_before_scoring(monkeypatch):
+    from rag_common.exceptions import RerankingError
     from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
-    from rag_engine.exceptions import RerankingError
 
     model = Mock(
         prompts={"query": "Search: "}, default_prompt_name="query", max_seq_length=12
@@ -428,7 +427,7 @@ def test_invalid_rerank_metadata_fails_before_loading_weights(monkeypatch):
 )
 def test_index_resolves_titles_before_scoring(tmp_path, metadata, heading, title):
     from rag_engine.engine.rerank.metadata import scoring_passage
-    from rag_engine.engine.vector_store.data_chunking import chunk_markdown_file
+    from rag_index.chunking import chunk_markdown_file
 
     path = tmp_path / "drill.pdf.md"
     path.write_text(f"{heading}\n## Setup\nHold the switch.")

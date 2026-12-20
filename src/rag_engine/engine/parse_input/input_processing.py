@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 
-from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
-from rag_engine.logging_config import log_operation
+from rag_common.logging_config import log_operation
+from rag_storage.models import SearchFilters
 
 
 @dataclass(frozen=True, slots=True)

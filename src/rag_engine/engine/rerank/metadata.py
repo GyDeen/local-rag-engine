@@ -2,8 +2,8 @@
 
 import re
 
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
-from rag_engine.settings import RerankMetadata
+from rag_common.settings import RerankMetadata
+from rag_storage.models import Chunk
 
 _PAGE = re.compile(r"page[ -]*\d+(?: of \d+)?", re.IGNORECASE)
 

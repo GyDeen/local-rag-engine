@@ -17,17 +17,16 @@ from rag_common.exceptions import DatabaseError, IndexingError
 from rag_common.settings import DEFAULT_COLLECTION_NAME, DEFAULT_CROSS_ENCODER_MODEL
 from rag_engine.cli import retrieve as cli
 from rag_engine.engine.retrieve import retrieve_evidence
-from rag_engine.engine.vector_store import backends
-from rag_engine.engine.vector_store.backends import (
+from rag_index import cli as index_cli
+from rag_index.builder import create_database
+from rag_storage import backends
+from rag_storage.backends import (
     open_database,
     register_database_backend,
 )
-from rag_engine.engine.vector_store.Chroma_API import create_chroma_database
-from rag_engine.engine.vector_store.create_database import create_database
-from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
-from rag_engine.engine.vector_store.lexical import LexicalIndex
-from rag_engine.exceptions import DatabaseError
-from rag_engine.settings import DEFAULT_COLLECTION_NAME, DEFAULT_CROSS_ENCODER_MODEL
+from rag_storage.chroma import create_chroma_database
+from rag_storage.lexical import LexicalIndex
+from rag_storage.models import Chunk, SearchFilters
 
 
 class FakeEmbedder:
@@ -124,7 +123,7 @@ def test_lexical_updates_are_visible_to_an_existing_reader(tmp_path, source_docs
 
 
 def test_missing_bm25_index_requires_rebuild(tmp_path, source_docs):
-    from rag_engine.exceptions import DatabaseError
+    from rag_common.exceptions import DatabaseError
 
     path = tmp_path / "index"
     create_database(FakeEmbedder(), source_docs, database_path=path)
@@ -141,7 +140,7 @@ def test_missing_bm25_index_requires_rebuild(tmp_path, source_docs):
 def test_invalid_bm25_state_does_not_trigger_recovery(tmp_path, source_docs):
     import sqlite3
 
-    from rag_engine.exceptions import DatabaseError
+    from rag_common.exceptions import DatabaseError
 
     path = tmp_path / "index"
     create_database(FakeEmbedder(), source_docs, database_path=path)
@@ -229,7 +228,9 @@ def test_cross_encoder_blends_stage_one_scores_only_after_hybrid_search(
             for i, (chunk_id, vector, text, product) in enumerate(passages)
         ]
     )
-    database = open_database(database_path=tmp_path / "index")
+    # Synthetic vectors exercise the raw adapter. They have no verified build.
+    with pytest.raises(IndexingError, match="manifest"):
+        open_database(database_path=tmp_path / "index")
     model = Mock(prompts={}, default_prompt_name=None, max_seq_length=512)
     model.preprocess.return_value = {"input_ids": Mock(shape=(3, 100))}
     model.predict.return_value = [0.5, 0.5, 0.5]
@@ -425,7 +426,7 @@ def test_index_respects_both_model_windows(tmp_path, source_docs, monkeypatch):
 
 @pytest.mark.parametrize("invalid_count", [None, 0, -1, True, "5"])
 def test_index_requires_token_counts(tmp_path, source_docs, invalid_count):
-    from rag_engine.exceptions import SourceDocumentError
+    from rag_common.exceptions import SourceDocumentError
 
     path = tmp_path / "index"
     create_database(FakeEmbedder(), source_docs, database_path=path)
@@ -647,8 +648,8 @@ def test_retrieval_import_does_not_load_creation_or_chroma():
             "import sys; sys.path.insert(0, 'src'); "
             "import rag_engine.cli.retrieve; "
             "assert 'chromadb' not in sys.modules; "
-            "assert 'rag_engine.engine.vector_store.create_database' not in sys.modules; "
-            "assert 'rag_engine.engine.vector_store.data_chunking' not in sys.modules",
+            "assert 'rag_index.builder' not in sys.modules; "
+            "assert 'rag_index.chunking' not in sys.modules",
         ],
         cwd=root,
         capture_output=True,
@@ -685,8 +686,8 @@ def test_table_headers_survive_embedding_storage_and_evidence(tmp_path):
 
 @pytest.mark.parametrize("field", ["token_count", "text", "section"])
 def test_incomplete_record_requires_rebuild(field):
-    from rag_engine.engine.vector_store.Chroma_API import ChromaDatabaseAdapter
-    from rag_engine.exceptions import SourceDocumentError
+    from rag_common.exceptions import SourceDocumentError
+    from rag_storage.chroma import ChromaDatabaseAdapter
 
     record = dict(
         document_id="manual",

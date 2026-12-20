@@ -7,8 +7,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from rag_engine.runtime.config import Settings
-from rag_engine.runtime.service import question_result
+from rag_common.config import Settings
+from rag_engine.runtime.service import build_service, question_result
 from rag_engine.serving.answers import answer_evidence_fits, answer_question
 from rag_eval import judge_results
 from rag_eval.benchmarks.run import load_cases, run_benchmark
@@ -17,7 +17,7 @@ from rag_eval.cases import load_question_cases, reference_answers
 
 def _benchmark(config: Settings) -> int:
     cases = load_cases(config.benchmark)
-    service = config.build_service()
+    service = build_service(config)
     args = config.benchmark
     window = config.generation.context_length
 
@@ -93,7 +93,7 @@ def _generate_and_judge(
         cases = [case for case in cases if case["id"] in wanted]
     references = reference_answers(reference_document)
 
-    service = config.build_service()
+    service = build_service(config)
     evaluation_embedder = service.runtime.embedder
     if (
         "cosine" in config.evaluation.judges

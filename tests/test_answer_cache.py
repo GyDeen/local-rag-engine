@@ -9,8 +9,8 @@ import pytest
 from rag_engine.cli import answer as answer_alarm
 from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.runtime import resources, service
+from rag_storage.models import Chunk
 
 
 def test_cli_reuses_answer_and_invalidates_changed_inputs(
