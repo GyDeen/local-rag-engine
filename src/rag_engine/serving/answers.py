@@ -5,9 +5,9 @@ import re
 from collections.abc import Mapping
 from typing import Any, get_args
 
+from rag_common.exceptions import ModelResponseError
 from rag_engine.engine.llm.context import answer_reserve, prompt_fits
 from rag_engine.engine.llm.llm_callers import OLLAMA_HOST, call_ollama_llm
-from rag_engine.exceptions import ModelResponseError
 from rag_engine.runtime.service import format_passages
 
 from .models import AnswerStatus

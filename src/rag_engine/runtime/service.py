@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from rag_common.config import RESOURCE_FIELDS, RetrievalSettings, Settings
 from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.locality import EvidenceFits
 from rag_engine.engine.retrieve.pipeline import RetrievalResult, retrieve_evidence

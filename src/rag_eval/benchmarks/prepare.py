@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-from rag_engine.cli.errors import run_cli
+from rag_common.errors import run_cli
 
 from .linuxcnc import LINUXCNC_CASES, LINUXCNC_DOCUMENTS
 

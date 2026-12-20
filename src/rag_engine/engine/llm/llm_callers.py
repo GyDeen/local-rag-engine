@@ -4,9 +4,9 @@ import json
 import os
 import urllib.request
 
-from rag_engine.exceptions import ModelResponseError
-from rag_engine.logging_config import log_operation
-from rag_engine.settings import (
+from rag_common.exceptions import ModelResponseError
+from rag_common.logging_config import log_operation
+from rag_common.settings import (
     DEFAULT_OLLAMA_HOST,
     DEFAULT_OLLAMA_MODEL,
     DEFAULT_OLLAMA_TIMEOUT,

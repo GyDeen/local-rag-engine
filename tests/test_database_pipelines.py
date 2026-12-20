@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 from chromadb.errors import InternalError
 
-from rag_engine.cli import index as index_cli
+from rag_common.exceptions import DatabaseError, IndexingError
+from rag_common.settings import DEFAULT_COLLECTION_NAME, DEFAULT_CROSS_ENCODER_MODEL
 from rag_engine.cli import retrieve as cli
 from rag_engine.engine.retrieve import retrieve_evidence
 from rag_engine.engine.vector_store import backends

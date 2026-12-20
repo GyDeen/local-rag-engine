@@ -7,7 +7,7 @@ from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
 from rag_engine.exceptions import (
     ServiceBusyError as ServiceBusyError,
 )
-from rag_engine.exceptions import (
+from rag_common.exceptions import (
     ServiceUnavailableError as ServiceUnavailableError,
 )
 from rag_engine.serving.models import QuestionResponse

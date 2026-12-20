@@ -2,8 +2,9 @@ import argparse
 import json
 from pathlib import Path
 
-from rag_engine.cli.errors import run_cli
-from rag_engine.cli.model_arguments import (
+from rag_common.errors import run_cli
+from rag_common.logging_config import configure_logging
+from rag_common.model_arguments import (
     add_config_argument,
     add_model_arguments,
     add_retrieval_arguments,
@@ -12,8 +13,7 @@ from rag_engine.cli.model_arguments import (
 from rag_engine.engine.vector_store.backends import (
     available_database_backends,
 )
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
-from rag_engine.logging_config import configure_logging
+from rag_storage.models import Chunk
 
 
 def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:

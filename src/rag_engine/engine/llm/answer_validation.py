@@ -3,8 +3,8 @@
 import json
 from typing import Any, Dict, List
 
+from rag_common.exceptions import ModelResponseError
 from rag_engine.engine.llm.evidence import UNKNOWN
-from rag_engine.exceptions import ModelResponseError
 
 
 def extract_json_object(text: str) -> Dict[str, Any]:

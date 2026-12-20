@@ -13,11 +13,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from rag_common.exceptions import RetrievalError
 from rag_engine.engine.llm import llm_callers
 from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
-from rag_engine.exceptions import RetrievalError
 from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings
 from rag_engine.runtime.service import question_result
 from rag_engine.serving import answers as question_answers

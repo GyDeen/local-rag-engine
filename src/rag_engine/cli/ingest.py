@@ -4,9 +4,9 @@ import argparse
 import json
 from pathlib import Path
 
-from rag_engine.cli.errors import run_cli
+from rag_common.errors import run_cli
+from rag_common.logging_config import configure_logging
 from rag_engine.ingestion import ingest_documents
-from rag_engine.logging_config import configure_logging
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,6 +1,6 @@
 """Run structured answer generation for one development question.
 
-Builds the index once with ``python -m rag_engine.cli.index --config configs/default.json``, then ask:
+Builds the index once with ``python -m rag_index --config configs/default.json``, then ask:
 
     PYTHONPATH=src python -m rag_engine.cli.answer --config configs/default.json "How do I restart the worker?"
 
@@ -19,12 +19,16 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from rag_engine.cli.errors import run_cli
-from rag_engine.cli.model_arguments import (
+from rag_common.errors import run_cli
+from rag_common.logging_config import configure_logging
+from rag_common.model_arguments import (
     add_config_argument,
     add_model_arguments,
     add_retrieval_arguments,
     resolve_arguments,
+)
+from rag_common.settings import (
+    PROJECT_ROOT,
 )
 from rag_engine.engine.llm.context import answer_reserve, prompt_fits
 from rag_engine.engine.llm.evidence import normalise_chunks
@@ -32,10 +36,7 @@ from rag_engine.engine.llm.generation import build_ollama_final_answer, generate
 from rag_engine.engine.llm.llm_callers import call_ollama_llm
 from rag_engine.engine.llm.prompts import SYSTEM_PROMPT, build_user_prompt
 from rag_engine.engine.retrieve.evidence import to_stored
-from rag_engine.logging_config import configure_logging
-from rag_engine.settings import (
-    PROJECT_ROOT,
-)
+from rag_engine.runtime.service import build_service
 
 DEFAULT_ANSWER_CACHE_DIR = PROJECT_ROOT / "data/answer_cache"
 CACHE_FORMAT_VERSION = 2
@@ -69,7 +70,12 @@ def _answer_cache_key(arguments: argparse.Namespace) -> str:
         "format": CACHE_FORMAT_VERSION,
         "question": arguments.question,
         "index": _file_versions(arguments.settings.retrieval.database_path, "*"),
-        "code": _file_versions(Path(__file__).resolve().parents[1], "*.py"),
+        "code": {
+            package: _file_versions(
+                Path(__file__).resolve().parents[2] / package, "*.py"
+            )
+            for package in ("rag_engine", "rag_common", "rag_storage")
+        },
         "settings": {
             "retrieval": arguments.settings.retrieval.model_dump(mode="json"),
             "database_path": str(arguments.settings.retrieval.database_path.resolve()),
@@ -217,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print("Answer cache miss; generating answer.", file=sys.stderr)
 
-    service = arguments.settings.build_service()
+    service = build_service(arguments.settings)
     generation = arguments.settings.generation
     ollama_caller = partial(
         call_ollama_llm,

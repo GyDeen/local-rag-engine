@@ -15,14 +15,8 @@ import pytest
 from chromadb.errors import InternalError
 from fastapi.testclient import TestClient
 
-from rag_engine.cli.errors import run_cli
-from rag_engine.engine.llm import llm_callers
-from rag_engine.engine.llm.answer_validation import extract_json_object
-from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
-from rag_engine.engine.vector_store import backends
-from rag_engine.engine.vector_store.Chroma_API import ChromaDatabaseAdapter
-from rag_engine.engine.vector_store.create_database import create_database
-from rag_engine.exceptions import (
+from rag_common.errors import run_cli
+from rag_common.exceptions import (
     DatabaseError,
     GenerationError,
     IndexingError,
@@ -32,7 +26,10 @@ from rag_engine.exceptions import (
     ServiceBusyError,
     SourceDocumentError,
 )
-from rag_engine.logging_config import configure_logging, log_operation, request_id
+from rag_common.logging_config import configure_logging, log_operation, request_id
+from rag_engine.engine.llm import llm_callers
+from rag_engine.engine.llm.answer_validation import extract_json_object
+from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
 from rag_engine.serving.app import create_app
 from rag_engine.serving.backend import BackendHealth
 from rag_engine.serving.models import QuestionResponse

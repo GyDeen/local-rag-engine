@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from rag_engine.settings import (
+from rag_common.settings import (
     DEFAULT_RETRIEVAL_CONCURRENCY,
     DEFAULT_RETRIEVAL_QUEUE_SIZE,
 )

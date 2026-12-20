@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from rag_engine.logging_config import request_id
+from rag_common.logging_config import request_id
 
 logger = logging.getLogger(__name__)
 

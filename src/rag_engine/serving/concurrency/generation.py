@@ -4,7 +4,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from rag_engine.settings import (
+from rag_common.settings import (
     DEFAULT_GENERATION_CONCURRENCY,
     DEFAULT_GENERATION_QUEUE_SIZE,
 )

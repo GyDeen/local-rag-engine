@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from rag_common.exceptions import SourceDocumentError
 from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.engine.rerank.candidate import build_rerank_candidates
 from rag_engine.engine.retrieve.evidence import Evidence, to_stored
