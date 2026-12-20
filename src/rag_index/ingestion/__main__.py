@@ -6,7 +6,7 @@ from pathlib import Path
 
 from rag_common.errors import run_cli
 from rag_common.logging_config import configure_logging
-from rag_engine.ingestion import ingest_documents
+from rag_index.ingestion import ingest_documents
 
 
 def main(argv: list[str] | None = None) -> int:

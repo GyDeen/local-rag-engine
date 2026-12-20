@@ -10,13 +10,13 @@ import chromadb
 from chromadb.api import ClientAPI
 from chromadb.errors import ChromaError, NotFoundError
 
-from rag_engine.exceptions import DatabaseError, SourceDocumentError
-from rag_engine.logging_config import log_operation
-from rag_engine.settings import DEFAULT_COLLECTION_NAME, DEFAULT_DATABASE_PATH
-
-from .base import ChunkStore
-from .database_metadata_model import Chunk, SearchFilters, require_chunk_text
-from .lexical import LexicalIndex, create_lexical_index, update_lexical_index
+from rag_common.exceptions import DatabaseError, IndexingError, SourceDocumentError
+from rag_common.logging_config import log_operation
+from rag_common.settings import DEFAULT_COLLECTION_NAME, DEFAULT_DATABASE_PATH
+from rag_storage.base import ChunkStore
+from rag_storage.lexical import LexicalIndex, create_lexical_index, update_lexical_index
+from rag_storage.manifest import Manifest
+from rag_storage.models import Chunk, SearchFilters, require_chunk_text
 
 DEFAULT_CHROMA_DATABASE_PATH = DEFAULT_DATABASE_PATH
 DEFAULT_CHROMA_COLLECTION_NAME = DEFAULT_COLLECTION_NAME
@@ -53,6 +53,46 @@ class ChromaDatabaseAdapter(ChunkStore):
         )
         self._lexical_index: LexicalIndex | None = None
         self._hybrid_lock = Lock()
+        self.collection_id = str(self._collection.id)
+        self.manifest_path = (
+            Path(database_path) / f"index-{self.collection_id}.json"
+            if database_path is not None
+            else None
+        )
+        self._published = None
+
+    def _manifest_stamp(self):
+        stat = self.manifest_path.stat()
+        return stat.st_ino, stat.st_mtime_ns
+
+    def check_snapshot(self):
+        if self._published is not None and self._manifest_stamp() != self._published:
+            raise IndexingError(
+                "Index changed. Reopen the collection after indexing finishes."
+            )
+
+    def verify_ids(self, expected: set[str]):
+        """Check exact membership in both stores, including FTS row mapping."""
+        actual = set(self._collection.get(include=[])["ids"])
+        if actual != expected:
+            raise IndexingError("Chroma chunk IDs differ from the index plan")
+        with closing(
+            sqlite3.connect(
+                self._lexical_path.resolve().as_uri() + "?mode=ro", uri=True
+            )
+        ) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise IndexingError("BM25 index is dirty")
+            rows = db.execute(
+                "SELECT ids.chunk_id, passages.chunk_id FROM ids LEFT JOIN passages ON ids.rowid=passages.rowid"
+            )
+            valid = {key for key, other in rows if key == other}
+            if valid != expected or any(
+                db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                != len(expected)
+                for table in ("ids", "passages")
+            ):
+                raise IndexingError("BM25 chunk IDs differ from the index plan")
 
     @log_operation(
         "Vector database upsert",
@@ -111,11 +151,13 @@ class ChromaDatabaseAdapter(ChunkStore):
     def get_chunk_by_id(self, chunk_id: str) -> Chunk | None:
         """Return one chunk by its exact ID, or None when it does not exist."""
 
+        self.check_snapshot()
         result = self._collection.get(
             ids=[chunk_id],
             include=["documents", "metadatas", "embeddings"],
         )
 
+        self.check_snapshot()
         if result["embeddings"] is None:
             raise DatabaseError("Chroma did not return the requested embedding")
 
@@ -153,6 +195,7 @@ class ChromaDatabaseAdapter(ChunkStore):
         limit: int = 5,
     ) -> list[tuple[Chunk, float]]:
         """Return the nearest chunks with cosine similarity scaled to [0, 1]."""
+        self.check_snapshot()
         arguments: dict[str, Any] = {
             "query_embeddings": [list(query)],
             "n_results": limit,
@@ -164,9 +207,11 @@ class ChromaDatabaseAdapter(ChunkStore):
             arguments["where"] = where
 
         result = self._collection.query(**arguments)
+        self.check_snapshot()
         ids = result["ids"][0]
         documents = (result["documents"] or [[None] * len(ids)])[0]
         metadatas = (result["metadatas"] or [[]])[0]
+        self.check_snapshot()
         if result["embeddings"] is None:
             raise DatabaseError("Chroma did not return the requested embedding")
         embeddings = result["embeddings"][0]
@@ -252,6 +297,7 @@ class ChromaDatabaseAdapter(ChunkStore):
             missing_ids = [chunk_id for chunk_id in fused_ids if chunk_id not in by_id]
             if missing_ids:
                 by_id.update(self._load_lexical_hits(missing_ids))
+            self.check_snapshot()
             # Both rankings putting a chunk first gives the maximum RRF score.
             max_score = 2 / (RRF_RANK_CONSTANT + 1)
             return [
@@ -373,7 +419,7 @@ def create_chroma_database(
     return database
 
 
-def open_chroma_database(
+def _open_for_indexing(
     database_path: str | Path = DEFAULT_CHROMA_DATABASE_PATH,
     collection_name: str = DEFAULT_CHROMA_COLLECTION_NAME,
 ) -> ChunkStore:
@@ -392,6 +438,31 @@ def open_chroma_database(
             f"Collection {collection_name!r} does not exist. "
             "Run the database creation command first."
         ) from error
-    if database._collection.count() == 0:
+    return database
+
+
+def open_chroma_database(
+    database_path: str | Path = DEFAULT_CHROMA_DATABASE_PATH,
+    collection_name: str = DEFAULT_CHROMA_COLLECTION_NAME,
+    *,
+    embedding_model: str | None = None,
+) -> ChunkStore:
+    database = _open_for_indexing(database_path, collection_name)
+    if database._collection.count() == 0 and not database.manifest_path.exists():
         raise ValueError(f"Collection {collection_name!r} contains no indexed chunks")
+    if database.manifest_path.exists():
+        database._published = database._manifest_stamp()
+    state = Manifest.load(database.manifest_path, database.collection_id)
+    if (
+        embedding_model is not None
+        and state.settings.embedding_model != embedding_model
+    ):
+        raise IndexingError(
+            f"Index requires embedding model {state.settings.embedding_model!r}, got {embedding_model!r}"
+        )
+    if not state.total or database._collection.count() != state.total:
+        raise IndexingError(
+            "Incomplete index. Stored chunk count differs from manifest."
+        )
+    database.check_snapshot()
     return database

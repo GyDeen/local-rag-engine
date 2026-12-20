@@ -4,7 +4,7 @@ from typing import Annotated, TypeAlias
 
 from pydantic import Field, FiniteFloat, StrictBool, StrictStr, StringConstraints
 
-from rag_engine.exceptions import SourceDocumentError
+from rag_common.exceptions import SourceDocumentError
 
 """Allowed metadata value types for database metadata."""
 MetadataValue: TypeAlias = (

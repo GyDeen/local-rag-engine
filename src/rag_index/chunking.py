@@ -6,13 +6,13 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from rag_engine.engine.vector_store.database_metadata_model import Chunk, MetadataValue
-from rag_engine.engine.vector_store.metadata_extraction import (
+from rag_common.logging_config import log_operation
+from rag_common.settings import DEFAULT_MAX_CHUNK_TOKENS, DEFAULT_OVERLAP_TOKENS
+from rag_index.metadata_extraction import (
     MetadataFieldRule,
     extract_document_metadata,
 )
-from rag_engine.logging_config import log_operation
-from rag_engine.settings import DEFAULT_MAX_CHUNK_TOKENS, DEFAULT_OVERLAP_TOKENS
+from rag_storage.models import Chunk, MetadataValue
 
 HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 # CommonMark fences: up to three leading spaces, three or more backticks or tildes.
@@ -651,6 +651,7 @@ def chunk_documents(
     max_chunk_tokens: int = DEFAULT_MAX_CHUNK_TOKENS,
     overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
     manifest_path: Path | None = None,
+    include_documents: set[str] | None = None,
     metadata_by_document: Mapping[str, Mapping[str, MetadataValue]] | None = None,
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
 ) -> list[Chunk]:
@@ -668,6 +669,8 @@ def chunk_documents(
     )
     for file_path in find_markdown_files(docs_path):
         document_id = file_path.relative_to(docs_path).as_posix()
+        if include_documents is not None and document_id not in include_documents:
+            continue
         document_metadata = dict((metadata_by_document or {}).get(document_id, {}))
         page_spans = ()
         if sources is not None:

@@ -1,23 +1,29 @@
 from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from rag_engine.logging_config import log_operation
-from rag_engine.settings import (
+from filelock import FileLock
+
+from rag_common.exceptions import IndexingError
+from rag_common.logging_config import log_operation
+from rag_common.settings import (
     DEFAULT_DATABASE_BACKEND,
+    DEFAULT_DATABASE_PATH,
     DEFAULT_DOCS_ROOT,
     DEFAULT_MAX_CHUNK_TOKENS,
     DEFAULT_OVERLAP_TOKENS,
 )
-
-from .backends import get_database_backend
-from .data_chunking import (
+from rag_index.chunking import (
     TokenCounter,
     chunk_documents,
 )
-from .database_metadata_model import MetadataValue
-from .metadata_extraction import MetadataFieldRule
-from .process_chunks import embed_and_store_chunks
+from rag_index.embedding import embed_and_store_chunks
+from rag_index.lifecycle import fingerprints, run_build
+from rag_index.metadata_extraction import MetadataFieldRule
+from rag_storage.backends import get_database_backend
+from rag_storage.manifest import BuildSettings
+from rag_storage.models import MetadataValue
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -89,9 +95,13 @@ def create_database(
     max_chunk_tokens: int | None = None,
     overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
     cross_encoder_model: str | None = None,
+    embedding_model: str | None = None,
+    resume: bool = False,
+    sync: bool = False,
+    prune: bool = False,
     **settings: Any,
 ) -> int:
-    """Create a fresh index, chunk and embed documents, and return the chunk count.
+    """Build, resume or sync an offline index. Return total stored chunks.
 
     The embedder and optional cross-encoder define the chunk budget. Store the
     larger passage token count when both are configured.
@@ -130,7 +140,8 @@ def create_database(
         if manifest_path is not None
         else next((path for path in manifest_locations if path.is_file()), None)
     )
-    chunks = chunk_documents(
+    make_chunks = partial(
+        chunk_documents,
         docs_root=docs_path,
         manifest_path=provenance,
         metadata_by_document=metadata_by_document,
@@ -139,15 +150,57 @@ def create_database(
         token_counter=token_counter,
         overlap_tokens=overlap_tokens,
     )
-    if not chunks:
-        raise ValueError(f"No documentation chunks found in {docs_path}")
-
-    database = get_database_backend(backend).create(**settings)
-    embed_and_store_chunks(
-        chunks,
-        embedder,
-        database,
+    factory = get_database_backend(backend)
+    write = partial(
+        embed_and_store_chunks,
+        embedder=embedder,
         token_counter=embedder_counter,
         max_chunk_tokens=max_chunk_tokens,
     )
-    return len(chunks)
+    if factory.open_writer is None:
+        if resume or sync or prune:
+            raise IndexingError("This backend does not support incremental indexing")
+        chunks = make_chunks()
+        if not chunks:
+            raise ValueError(f"No documentation chunks found in {docs_path}")
+        write(chunks, database=factory.create(**settings))
+        return len(chunks)
+
+    if (resume and sync) or (prune and not sync):
+        raise ValueError("Choose --resume or --sync. Only --sync accepts --prune.")
+    model = embedding_model or getattr(embedder.tokenizer, "name_or_path", None)
+    prompt_name = getattr(embedder, "default_prompt_name", None)
+    config = BuildSettings(
+        embedding_model=(
+            model if isinstance(model, str) and model else type(embedder).__qualname__
+        ),
+        embedding_prompt=(
+            embedder.prompts[prompt_name] if prompt_name is not None else ""
+        ),
+        cross_encoder_model=cross_encoder_model,
+        max_chunk_tokens=max_chunk_tokens,
+        overlap_tokens=overlap_tokens,
+    )
+    scan = partial(
+        fingerprints, docs_path, provenance, metadata_by_document, metadata_fields
+    )
+    if config.overlap_tokens >= config.max_chunk_tokens:
+        raise ValueError("overlap_tokens must be smaller than max_chunk_tokens")
+    if not any(docs_path.rglob("*.md")):
+        raise ValueError(f"No documentation chunks found in {docs_path}")
+    path = Path(settings.get("database_path", DEFAULT_DATABASE_PATH))
+    if (resume or sync) and not path.is_dir():
+        raise FileNotFoundError(f"No index at {path}")
+    path.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path / ".index-writer.lock"), timeout=0):
+        return run_build(
+            factory,
+            config,
+            settings,
+            scan,
+            make_chunks,
+            write,
+            resume=resume,
+            sync=sync,
+            prune=prune,
+        )

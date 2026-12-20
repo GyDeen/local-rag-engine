@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import Protocol
 
-from .database_metadata_model import Chunk, SearchFilters
+from rag_storage.models import Chunk, SearchFilters
 
 
 class DatabaseAdapter[Query, Filters, Results](Protocol):

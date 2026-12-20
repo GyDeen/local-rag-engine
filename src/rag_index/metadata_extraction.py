@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from .database_metadata_model import FilterValue
+from rag_storage.models import FilterValue
 
 logger = logging.getLogger(__name__)
 _LABELLED_VALUE = re.compile(

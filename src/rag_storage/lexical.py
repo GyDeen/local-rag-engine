@@ -9,9 +9,8 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from rag_engine.exceptions import DatabaseError
-
-from .base import DatabaseAdapter
+from rag_common.exceptions import DatabaseError
+from rag_storage.base import DatabaseAdapter
 
 _QUERY_TERM = re.compile(r"[^\W_]+(?:[-._][^\W_]+)*")
 _CREATE_FTS = (
