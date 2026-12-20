@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Callable
 
-from rag_engine.logging_config import configure_logging
+from rag_common.logging_config import configure_logging
 
 logger = logging.getLogger(__name__)
 
