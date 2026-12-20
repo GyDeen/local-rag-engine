@@ -20,9 +20,8 @@ def normalise_chunks(
 ) -> List[Dict[str, Any]]:
     """Map stored chunk dicts onto the LLM evidence format.
 
-    Accepts dicts in the shape of an rag_engine ``Chunk`` (e.g. from
-    ``dataclasses.asdict``) and assign stable evidence ids ``C1..Cn`` in
-    supply order. Indexed text is available with each result.
+    Accepts evidence from ``to_stored`` and assigns stable evidence ids
+    ``C1..Cn`` in supply order.
     """
 
     normalised: List[Dict[str, Any]] = []

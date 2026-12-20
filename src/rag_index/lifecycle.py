@@ -9,7 +9,7 @@ from pathlib import Path
 from rag_common.exceptions import IndexingError
 from rag_index.chunking import find_markdown_files
 from rag_storage.backends import DatabaseBackend
-from rag_storage.manifest import BuildSettings, Document, Manifest
+from rag_storage.manifest import SCHEMA_VERSION, BuildSettings, Document, Manifest
 
 
 def digest(value) -> str:
@@ -60,7 +60,7 @@ def plan_update(
 
 
 def build_manifest(collection_id, settings, inputs, previous, changed, remove, chunks):
-    counts = Counter(c.document_id for c in chunks)
+    counts = Counter(c.provenance.document_id for c in chunks)
     documents = {
         name: (
             Document(fingerprint=key, chunks=counts[name])
@@ -70,7 +70,7 @@ def build_manifest(collection_id, settings, inputs, previous, changed, remove, c
         for name, key in inputs.items()
     }
     state = Manifest(
-        schema_version=1,
+        schema_version=SCHEMA_VERSION,
         collection_id=collection_id,
         settings=settings,
         documents=documents,
@@ -126,7 +126,7 @@ def run_build(
     chunks = make_chunks(include_documents=set(changed)) if changed else []
     if not chunks and not previous:
         raise ValueError("No documentation chunks found")
-    if set(changed) != {c.document_id for c in chunks}:
+    if set(changed) != {c.provenance.document_id for c in chunks}:
         raise IndexingError(
             "A changed document produced no chunks. Check the source before replacing it."
         )

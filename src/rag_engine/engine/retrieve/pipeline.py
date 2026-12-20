@@ -51,7 +51,9 @@ class RetrievalResult:
                 candidate.chunk.chunk_id for candidate in self.evidence
             ],
             "selected_files": list(
-                dict.fromkeys("/".join(c.chunk.source_path) for c in self.evidence)
+                dict.fromkeys(
+                    "/".join(c.chunk.provenance.source_path) for c in self.evidence
+                )
             ),
         }
 

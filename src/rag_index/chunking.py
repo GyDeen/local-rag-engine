@@ -6,13 +6,23 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
+from pydantic import TypeAdapter
+
 from rag_common.logging_config import log_operation
 from rag_common.settings import DEFAULT_MAX_CHUNK_TOKENS, DEFAULT_OVERLAP_TOKENS
 from rag_index.metadata_extraction import (
     MetadataFieldRule,
     extract_document_metadata,
 )
-from rag_storage.models import Chunk, MetadataValue
+from rag_storage.models import (
+    SOURCE_FILTERS,
+    AttributeValue,
+    Chunk,
+    MetadataKey,
+    Provenance,
+)
+
+_DOCUMENT_ATTRIBUTES = TypeAdapter(dict[MetadataKey, AttributeValue])
 
 HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 # CommonMark fences: up to three leading spaces, three or more backticks or tildes.
@@ -502,7 +512,7 @@ def _first_h1_title(text: str) -> str | None:
 
 
 def _document_title(
-    text: str, file: Path, metadata: Mapping[str, MetadataValue]
+    text: str, file: Path, metadata: Mapping[str, AttributeValue]
 ) -> str:
     """Prefer a supplied title, then a Markdown H1, then the original file stem."""
     title = metadata.get("document_title")
@@ -545,7 +555,7 @@ def chunk_markdown_file(
     token_counter: TokenCounter,
     max_chunk_tokens: int = DEFAULT_MAX_CHUNK_TOKENS,
     overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
-    document_metadata: Mapping[str, MetadataValue] | None = None,
+    document_metadata: Mapping[str, AttributeValue] | None = None,
     page_spans: Sequence[Mapping[str, int]] = (),
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
 ) -> list[Chunk]:
@@ -564,19 +574,26 @@ def chunk_markdown_file(
     raw_bytes = source_file.read_bytes()
     text = raw_bytes.decode("utf-8")
 
-    metadata_defaults: dict[str, MetadataValue] = {}
+    # Sidecar files may supply citation fields. Extracted manual properties
+    # are always user attributes and cannot overwrite source information.
+    supplied = document_metadata or {}
+    document_title = _document_title(text, source_file, supplied)
+    attributes = {}
     if metadata_fields:
-        metadata_defaults.update(
+        reserved = metadata_fields.keys() & SOURCE_FILTERS
+        if reserved:
+            raise ValueError(
+                f"Extraction rules cannot override source fields {sorted(reserved)}"
+            )
+        attributes.update(
             extract_document_metadata(text.splitlines(), metadata_fields, document_id)
         )
-    metadata_defaults.update(document_metadata or {})
-    document_title = _document_title(text, source_file, metadata_defaults)
-    metadata_defaults["document_title"] = document_title
-    metadata = {
-        key: value
-        for key, value in metadata_defaults.items()
-        if value not in (None, [], "")
-    }
+    attributes.update(
+        {key: value for key, value in supplied.items() if key not in SOURCE_FILTERS}
+    )
+    attributes = _DOCUMENT_ATTRIBUTES.validate_python(
+        {k: v for k, v in attributes.items() if v not in (None, [], "")}, strict=True
+    )
     heading_stack: list[tuple[int, str]] = []
     chunks: list[Chunk] = []
     active_fence: FenceMarker | None = None
@@ -597,13 +614,23 @@ def chunk_markdown_file(
                 Chunk(
                     chunk_id=f"{document_id}#{len(chunks)}",
                     embedding=[],
-                    document_id=document_id,
-                    source_path=source_path,
-                    section=section,
-                    start_offset=piece.start,
-                    end_offset=piece.end,
+                    provenance=Provenance(
+                        document_id=document_id,
+                        source_path=source_path,
+                        section=section,
+                        start_offset=piece.start,
+                        end_offset=piece.end,
+                        document_title=document_title,
+                        source_document=supplied.get("source_document") or None,
+                        source_location=supplied.get("source_location") or None,
+                        source_pages=(
+                            [page]
+                            if page is not None
+                            else supplied.get("source_pages") or None
+                        ),
+                    ),
                     text=passage,
-                    metadata=dict(metadata),
+                    attributes=dict(attributes),
                     token_count=token_counter(passage),
                 )
             )
@@ -611,8 +638,6 @@ def chunk_markdown_file(
     # Page breaks reset the token and overlap budgets, not the heading hierarchy.
     for start, end, page in _page_ranges(text, page_spans, document_id):
         section_start = line_offset = start
-        if page is not None:
-            metadata["source_pages"] = [page]
         for line in text[start:end].splitlines(keepends=True):
             if active_fence is None:
                 opener = _parse_fence_marker(line)
@@ -652,7 +677,7 @@ def chunk_documents(
     overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
     manifest_path: Path | None = None,
     include_documents: set[str] | None = None,
-    metadata_by_document: Mapping[str, Mapping[str, MetadataValue]] | None = None,
+    metadata_by_document: Mapping[str, Mapping[str, AttributeValue]] | None = None,
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,
 ) -> list[Chunk]:
     """Chunk all Markdown documents in the documentation folder."""

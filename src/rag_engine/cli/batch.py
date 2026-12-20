@@ -31,11 +31,10 @@ def _benchmark(config: Settings) -> int:
         response["ranked_chunks"] = [
             {
                 "chunk_id": item.chunk.chunk_id,
-                "source": item.chunk.metadata.get(
-                    "source_document", item.chunk.document_id
-                ),
-                "pages": item.chunk.metadata.get("source_pages", []),
-                "section": item.chunk.section,
+                "source": item.chunk.provenance.source_document
+                or item.chunk.provenance.document_id,
+                "pages": item.chunk.provenance.source_pages or [],
+                "section": item.chunk.provenance.section,
             }
             for item in retrieval.ranked
         ]

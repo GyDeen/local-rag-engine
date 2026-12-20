@@ -23,7 +23,7 @@ from rag_index.lifecycle import fingerprints, run_build
 from rag_index.metadata_extraction import MetadataFieldRule
 from rag_storage.backends import get_database_backend
 from rag_storage.manifest import BuildSettings
-from rag_storage.models import MetadataValue
+from rag_storage.models import AttributeValue
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -88,7 +88,7 @@ def create_database(
     embedder: "SentenceTransformer",
     docs_root: str | Path = DEFAULT_DOCS_ROOT,
     *,
-    metadata_by_document: Mapping[str, Mapping[str, MetadataValue]] | None = None,
+    metadata_by_document: Mapping[str, Mapping[str, AttributeValue]] | None = None,
     backend: str = DEFAULT_DATABASE_BACKEND,
     manifest_path: str | Path | None = None,
     metadata_fields: Mapping[str, MetadataFieldRule] | None = None,

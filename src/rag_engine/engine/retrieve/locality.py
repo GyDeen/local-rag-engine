@@ -18,7 +18,7 @@ def _walk(
     """Follow sequential IDs or page-bounded IDs within the same source."""
     prefix, _, suffix = anchor.chunk_id.rpartition("#")
     match = re.fullmatch(r"(?:p([0-9]+)-)?([0-9]+)", suffix)
-    if prefix != anchor.document_id or not match:
+    if prefix != anchor.provenance.document_id or not match:
         return
     page = int(match[1]) if match[1] else None
     index = int(match[2])
@@ -53,12 +53,12 @@ def _walk(
         if (
             item is None
             or item.chunk_id != key
-            or item.document_id != prefix
-            or item.source_path != anchor.source_path
+            or item.provenance.document_id != prefix
+            or item.provenance.source_path != anchor.provenance.source_path
         ):
             return
         for name, value in filters.active_fields():
-            field = item.metadata.get(name)
+            field = item.filter_value(name)
             if not (value in field if isinstance(field, list) else value == field):
                 return
         yield item
@@ -77,7 +77,7 @@ def _local_chunks(
     seen: set[str] = set()
     files: set[tuple[str, ...]] = set()
     for chunk in anchors:
-        source = tuple(chunk.source_path) or (chunk.document_id,)
+        source = tuple(chunk.provenance.source_path) or (chunk.provenance.document_id,)
         if chunk.chunk_id in seen or (
             file_limit is not None and source not in files and len(files) >= file_limit
         ):
@@ -114,12 +114,13 @@ def _local_chunks(
 
 def _uncovered(chunk: Chunk, selected: list[Evidence]) -> str:
     """Trim source overlap while preserving any indexed prefix on the body."""
-    start, end = chunk.start_offset, chunk.end_offset
+    source = chunk.provenance
+    start, end = source.start_offset, source.end_offset
     for item in selected:
-        other = item.chunk
+        other = item.chunk.provenance
         if (
-            other.document_id != chunk.document_id
-            or other.source_path != chunk.source_path
+            other.document_id != source.document_id
+            or other.source_path != source.source_path
         ):
             continue
         if other.start_offset <= start < other.end_offset:
@@ -128,11 +129,11 @@ def _uncovered(chunk: Chunk, selected: list[Evidence]) -> str:
             end = other.start_offset
         if start >= end:
             return ""
-    prefix = max(0, len(chunk.text) - (chunk.end_offset - chunk.start_offset))
+    prefix = max(0, len(chunk.text) - (source.end_offset - source.start_offset))
     return (
         chunk.text[:prefix]
         + chunk.text[
-            prefix + start - chunk.start_offset : prefix + end - chunk.start_offset
+            prefix + start - source.start_offset : prefix + end - source.start_offset
         ]
     )
 

@@ -17,11 +17,11 @@ def scoring_passage(chunk: Chunk, mode: RerankMetadata) -> str:
     if mode == "none":
         return chunk.text
 
-    stored_title = chunk.metadata.get("document_title")
+    stored_title = chunk.provenance.document_title
     title = _label(stored_title) if isinstance(stored_title, str) else ""
     labels = [title] if mode in ("manual", "both") else []
     if mode in ("section", "both"):
-        labels.extend(_label(part) for part in chunk.section.split(" > "))
+        labels.extend(_label(part) for part in chunk.provenance.section.split(" > "))
 
     if not any(labels):
         return chunk.text
