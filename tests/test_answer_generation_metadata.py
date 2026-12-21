@@ -6,21 +6,22 @@ from rag_engine.engine.llm.generation import (
 )
 from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
-from rag_storage.models import Chunk
+from rag_storage.models import Chunk, Provenance
 
 
 def _retrieval() -> RetrievalResult:
     chunk = Chunk(
         chunk_id="stored-1",
         embedding=[],
-        document_id="manual",
-        source_path=["guide", "alarms.md"],
-        section="Alarm > Reset",
-        start_offset=0,
-        end_offset=19,
         text="Check and reset alarm",
         token_count=6,
-        metadata={},
+        provenance=Provenance(
+            document_id="manual",
+            source_path=["guide", "alarms.md"],
+            section="Alarm > Reset",
+            start_offset=0,
+            end_offset=19,
+        ),
     )
     return RetrievalResult(
         evidence=[Evidence(chunk, chunk.text)],

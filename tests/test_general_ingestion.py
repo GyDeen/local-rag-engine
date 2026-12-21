@@ -8,7 +8,7 @@ import pytest
 
 from rag_eval.benchmarks.run import _run_case
 from rag_eval.result_evaluation import reference_coverage
-from rag_index.builder import create_database
+from rag_index.builder import IndexBuilder
 from rag_index.ingestion import ingest_documents
 from rag_storage.backends import open_database
 from rag_storage.models import SearchFilters
@@ -49,15 +49,15 @@ def test_ingest_and_index_preserve_source_names(tmp_path):
     ).read_text()
     embedder = Embedder()
     database_path = tmp_path / "index"
-    create_database(
+    IndexBuilder(
         embedder,
         output / "documents",
         database_path=database_path,
         collection_name="general",
-    )
+    ).create()
     database = open_database(database_path=database_path, collection_name="general")
     chunks = database.search([1.0, 0.0], SearchFilters(), limit=3)
-    assert {chunk.metadata["source_document"] for chunk in chunks} == {
+    assert {chunk.provenance.source_document for chunk in chunks} == {
         "guide.txt",
         "guide.md",
         "guide.txt.md",
@@ -134,14 +134,16 @@ def test_provenance_survives_cross_page_expansion(tmp_path):
 
     for index, item in enumerate(chunks):
         assert item.chunk_id == f"manual.pdf.md#{index}"
-        assert item.section == "Maintenance"
-        assert item.text == text[item.start_offset : item.end_offset]
+        assert item.provenance.section == "Maintenance"
+        assert (
+            item.text == text[item.provenance.start_offset : item.provenance.end_offset]
+        )
         assert item.token_count <= 40
-        if item.start_offset < midpoint:
-            assert item.end_offset <= midpoint
-            assert item.metadata["source_pages"] == [3]
+        if item.provenance.start_offset < midpoint:
+            assert item.provenance.end_offset <= midpoint
+            assert item.provenance.source_pages == [3]
         else:
-            assert item.metadata["source_pages"] == [4]
+            assert item.provenance.source_pages == [4]
 
     result = expand_local(
         chunks[:1],
@@ -150,10 +152,10 @@ def test_provenance_survives_cross_page_expansion(tmp_path):
         SearchFilters(),
         file_limit=1,
     )
-    assert [c.chunk.metadata["source_pages"] for c in result] == [
-        c.metadata["source_pages"] for c in chunks
+    assert [c.chunk.provenance.source_pages for c in result] == [
+        c.provenance.source_pages for c in chunks
     ]
-    assert {page for c in result for page in c.chunk.metadata["source_pages"]} == {3, 4}
+    assert {page for c in result for page in c.chunk.provenance.source_pages} == {3, 4}
 
 
 def test_benchmark_passes_only_the_question_to_retrieval():
@@ -223,13 +225,13 @@ def test_packed_pages_follow_visible_text_after_index_round_trip(tmp_path):
         json.dumps({"documents": {"manual.md": source}})
     )
     path = tmp_path / "index"
-    create_database(Embedder(), docs, database_path=path)
+    IndexBuilder(Embedder(), docs, database_path=path).create()
     database = open_database(database_path=path)
     first = database.get_chunk_by_id("manual.md#0")
     second = database.get_chunk_by_id("manual.md#1")
     assert first.text == "Alpha"
     assert second.text == "Bravo"
-    assert (second.start_offset, second.end_offset) == (7, 12)
+    assert (second.provenance.start_offset, second.provenance.end_offset) == (7, 12)
 
     def pack(anchor, limit):
         return expand_local(
@@ -254,22 +256,10 @@ def test_packed_pages_follow_visible_text_after_index_round_trip(tmp_path):
 
 
 def test_chunks_cannot_span_multiple_pages():
-    from rag_common.exceptions import SourceDocumentError
-    from rag_storage.models import Chunk
+    from rag_storage.models import Provenance
 
-    with pytest.raises(SourceDocumentError, match="single page"):
-        Chunk(
-            "manual#0",
-            [],
-            "manual",
-            ["manual"],
-            "Guide",
-            0,
-            6,
-            {"source_pages": [1, 2]},
-            "abcdef",
-            2,
-        )
+    with pytest.raises(ValueError, match="single page"):
+        Provenance("manual", ["manual"], "Guide", 0, 6, source_pages=[1, 2])
 
 
 @pytest.mark.parametrize("second_start", [2, 5])

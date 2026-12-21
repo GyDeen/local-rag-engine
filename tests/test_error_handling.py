@@ -33,7 +33,7 @@ from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
 from rag_engine.serving.app import create_app
 from rag_engine.serving.backend import BackendHealth
 from rag_engine.serving.models import QuestionResponse
-from rag_index.builder import create_database
+from rag_index.builder import IndexBuilder
 from rag_storage import backends
 from rag_storage.chroma import ChromaDatabaseAdapter
 
@@ -135,7 +135,7 @@ def test_indexing_embedding_failure_stops_before_database_writes(tmp_path, monke
     cause = RuntimeError("embedding model unavailable")
     embedder.encode.side_effect = cause
     with pytest.raises(IndexingError) as caught:
-        create_database(embedder, tmp_path, backend="failure-test")
+        IndexBuilder(embedder, tmp_path, backend="failure-test").create()
     assert caught.value.__cause__ is cause
     database.upsert_chunks.assert_not_called()
 

@@ -10,7 +10,7 @@ from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.engine.rerank.candidate import build_rerank_candidates
 from rag_engine.engine.retrieve.evidence import Evidence, to_stored
 from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
-from rag_storage.models import Chunk
+from rag_storage.models import Chunk, Provenance
 
 LONG_TEXT = "Documented procedure for the queue transfer. " * 8
 
@@ -20,14 +20,15 @@ def chunk(key, path="manual.md", text="Documented procedure"):
     return Chunk(
         chunk_id=key,
         embedding=[],
-        document_id=path,
-        source_path=[path],
-        section="Procedure",
-        start_offset=0,
-        end_offset=len(text),
         text=text,
         token_count=len(text.split()) + 2,
-        metadata={},
+        provenance=Provenance(
+            document_id=path,
+            source_path=[path],
+            section="Procedure",
+            start_offset=0,
+            end_offset=len(text),
+        ),
     )
 
 
@@ -356,8 +357,8 @@ def test_metadata_scoring_uses_only_distinct_source_labels():
     candidate = build_rerank_candidates(
         [chunk("c", text="## Setup\nHold the switch.")]
     )[0]
-    candidate.chunk.metadata["document_title"] = "Makita_XFD12"
-    candidate.chunk.section = "Makita XFD12 > Page-0004 > Controls > Setup"
+    candidate.chunk.provenance.document_title = "Makita_XFD12"
+    candidate.chunk.provenance.section = "Makita XFD12 > Page-0004 > Controls > Setup"
 
     assert scoring_passage(candidate.chunk, "none") == candidate.chunk.text
     assert (
@@ -435,7 +436,7 @@ def test_index_resolves_titles_before_scoring(tmp_path, metadata, heading, title
         path, tmp_path, token_counter=len, document_metadata=metadata
     )[-1]
     original = asdict(item)
-    assert item.metadata["document_title"] == title
+    assert item.provenance.document_title == title
     assert scoring_passage(item, "manual") == title + "\n" + item.text
     assert asdict(item) == original
 
@@ -444,9 +445,9 @@ def test_scoring_excludes_paths_filters_and_duplicate_headings():
     from rag_engine.engine.rerank.metadata import scoring_passage
 
     item = chunk("c", text="  ## Setup ##\nHold the switch.")
-    item.metadata.update(
-        source_document="private/file.pdf", product="unused", source_pages=[10]
-    )
-    item.section = "Page 10 of 15 > Settings > settings > Setup"
+    item.provenance.source_document = "private/file.pdf"
+    item.provenance.source_pages = [10]
+    item.attributes["product"] = "unused"
+    item.provenance.section = "Page 10 of 15 > Settings > settings > Setup"
     assert scoring_passage(item, "manual") == item.text
     assert scoring_passage(item, "both") == "Settings\n" + item.text

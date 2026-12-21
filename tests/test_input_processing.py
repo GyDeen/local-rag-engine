@@ -37,11 +37,16 @@ def test_custom_values_create_explicit_database_filters():
         "$and": [
             {
                 "$or": [
-                    {"product": {"$eq": "kettle"}},
-                    {"product": {"$contains": "kettle"}},
+                    {"attr_product": {"$eq": "kettle"}},
+                    {"attr_product": {"$contains": "kettle"}},
                 ]
             },
-            {"$or": [{"retired": {"$eq": False}}, {"retired": {"$contains": False}}]},
+            {
+                "$or": [
+                    {"attr_retired": {"$eq": False}},
+                    {"attr_retired": {"$contains": False}},
+                ]
+            },
         ]
     }
 

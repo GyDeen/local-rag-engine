@@ -1,4 +1,4 @@
-"""Durable, sequential checkpoints for offline collection builds and updates."""
+"""Document fingerprints, update planning and manifest construction."""
 
 import hashlib
 import json
@@ -8,8 +8,7 @@ from pathlib import Path
 
 from rag_common.exceptions import IndexingError
 from rag_index.chunking import find_markdown_files
-from rag_storage.backends import DatabaseBackend
-from rag_storage.manifest import SCHEMA_VERSION, BuildSettings, Document, Manifest
+from rag_storage.manifest import SCHEMA_VERSION, Document, Manifest
 
 
 def digest(value) -> str:
@@ -82,100 +81,3 @@ def build_manifest(collection_id, settings, inputs, previous, changed, remove, c
     if not state.total:
         raise ValueError("No documentation chunks found")
     return state
-
-
-def run_build(
-    factory: DatabaseBackend,
-    config: BuildSettings,
-    settings: dict,
-    scan,
-    make_chunks,
-    write,
-    *,
-    resume: bool,
-    sync: bool,
-    prune: bool,
-) -> int:
-    """Run under the writer lock. An interrupted operation stays BUILDING."""
-
-    inputs = scan()
-    previous = {}
-    state = None
-    if resume or sync:
-        db = factory.open_writer(**settings)
-        state = Manifest.load(db.manifest_path, db.collection_id, ready=sync)
-        if resume and state.status != "BUILDING":
-            raise IndexingError("Index already READY. Use --sync to apply changes.")
-        if state.settings != config:
-            raise IndexingError(
-                "Index build settings changed. Restore the original configuration or rebuild."
-            )
-        previous = state.documents
-    if resume:
-        if inputs != {name: d.fingerprint for name, d in previous.items()}:
-            raise IndexingError(
-                "Cannot resume with changed inputs. Restore the source snapshot or rebuild."
-            )
-        changed, remove = state.changed, state.remove
-    else:
-        changed, remove = plan_update(previous, inputs, prune)
-        if sync:
-            db.verify_ids(state.ids())
-            if not changed and not remove:
-                return state.total
-    chunks = make_chunks(include_documents=set(changed)) if changed else []
-    if not chunks and not previous:
-        raise ValueError("No documentation chunks found")
-    if set(changed) != {c.provenance.document_id for c in chunks}:
-        raise IndexingError(
-            "A changed document produced no chunks. Check the source before replacing it."
-        )
-    if not (resume or sync):
-        db = factory.create(**settings)
-    plan = build_manifest(
-        db.collection_id, config, inputs, previous, changed, remove, chunks
-    )
-    size = config.batch_size
-    if resume:
-        if (
-            plan.plan_digest != state.plan_digest
-            or plan.documents != state.documents
-            or state.completed_chunks > len(chunks)
-            or (state.completed_chunks != len(chunks) and state.completed_chunks % size)
-            or (state.remove and state.completed_chunks)
-        ):
-            raise IndexingError("Cannot resume a different chunk plan")
-        plan.completed_chunks = state.completed_chunks
-    else:
-        plan.save(db.manifest_path)
-
-    # Until the first embedding batch commits, replaying deletes is safe.
-    if plan.remove:
-        obsolete = [f"{name}#{i}" for name, n in plan.remove.items() for i in range(n)]
-        for start in range(0, len(obsolete), size):
-            db.delete_chunks(obsolete[start : start + size])
-        plan.remove = {}
-        plan.save(db.manifest_path)
-
-    def commit(end):
-        plan.completed_chunks = end
-        plan.save(db.manifest_path)
-
-    write(
-        chunks,
-        database=db,
-        batch_size=size,
-        start_at=plan.completed_chunks,
-        checkpoint=commit,
-    )
-    db.verify_ids(plan.ids())
-    if scan() != inputs:
-        raise IndexingError(
-            "Source documents changed during indexing. Restore inputs and resume or rebuild."
-        )
-    plan.changed = []
-    plan.plan_digest = ""
-    plan.completed_chunks = 0
-    plan.status = "READY"
-    plan.save(db.manifest_path)
-    return plan.total

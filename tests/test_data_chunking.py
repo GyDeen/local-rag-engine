@@ -44,7 +44,8 @@ The comments belong to the Parameters section.
 """)
 
         self.assertEqual(
-            [chunk.section for chunk in chunks], ["Guide", "Guide > Parameters"]
+            [chunk.provenance.section for chunk in chunks],
+            ["Guide", "Guide > Parameters"],
         )
 
     def test_hash_comments_inside_tilde_fences_are_not_headings(self):
@@ -61,7 +62,8 @@ The code belongs to Parameters.
 """)
 
         self.assertEqual(
-            [chunk.section for chunk in chunks], ["Guide", "Guide > Parameters"]
+            [chunk.provenance.section for chunk in chunks],
+            ["Guide", "Guide > Parameters"],
         )
 
     def test_shorter_backtick_fence_does_not_close_a_longer_fence(self):
@@ -70,7 +72,8 @@ The code belongs to Parameters.
         )
 
         self.assertEqual(
-            [chunk.section for chunk in chunks], ["Guide", "Guide > Parameters"]
+            [chunk.provenance.section for chunk in chunks],
+            ["Guide", "Guide > Parameters"],
         )
 
     def test_backtick_fence_does_not_close_a_tilde_fence(self):
@@ -79,7 +82,8 @@ The code belongs to Parameters.
         )
 
         self.assertEqual(
-            [chunk.section for chunk in chunks], ["Guide", "Guide > Parameters"]
+            [chunk.provenance.section for chunk in chunks],
+            ["Guide", "Guide > Parameters"],
         )
 
     def test_short_sibling_sections_remain_separate(self):
@@ -87,7 +91,7 @@ The code belongs to Parameters.
             "# Guide\n\n## Setup\nConnect.\n\n## Recovery\nReset."
         )
         self.assertEqual(
-            [chunk.section for chunk in chunks],
+            [chunk.provenance.section for chunk in chunks],
             ["Guide", "Guide > Setup", "Guide > Recovery"],
         )
         self.assertEqual(
@@ -117,13 +121,13 @@ The code belongs to Parameters.
         )
         self.assertTrue(any(long_word in chunk.text for chunk in chunks))
         for chunk in chunks:
-            self.assertNotIn("oversized", chunk.metadata)
+            self.assertNotIn("oversized", chunk.attributes)
             self.assertEqual(chunk.token_count, len(chunk.text.split()) + 2)
             self.assertLessEqual(chunk.token_count, 5)
             self.assertEqual(
                 chunk.text,
                 source.read_bytes().decode("utf-8")[
-                    chunk.start_offset : chunk.end_offset
+                    chunk.provenance.start_offset : chunk.provenance.end_offset
                 ],
             )
 
@@ -174,12 +178,20 @@ The code belongs to Parameters.
         for chunk in chunks:
             self.assertLessEqual(count(chunk.text), 42)
             self.assertTrue(
-                chunk.text.endswith(source_text[chunk.start_offset : chunk.end_offset])
+                chunk.text.endswith(
+                    source_text[
+                        chunk.provenance.start_offset : chunk.provenance.end_offset
+                    ]
+                )
             )
-            self.assertGreater(chunk.end_offset, chunk.start_offset)
-            self.assertGreater(chunk.end_offset, previous_end)
-            previous_end = chunk.end_offset
-            covered.update(range(chunk.start_offset, chunk.end_offset))
+            self.assertGreater(
+                chunk.provenance.end_offset, chunk.provenance.start_offset
+            )
+            self.assertGreater(chunk.provenance.end_offset, previous_end)
+            previous_end = chunk.provenance.end_offset
+            covered.update(
+                range(chunk.provenance.start_offset, chunk.provenance.end_offset)
+            )
         for index, char in enumerate(source_text):
             if not char.isspace():
                 self.assertIn(index, covered)
@@ -205,7 +217,7 @@ The code belongs to Parameters.
                 "oversized": "caller value",
             },
         )
-        metadata = chunks[0].metadata
+        metadata = chunks[0].attributes
         self.assertEqual(metadata["priority"], 0)
         self.assertIs(metadata["enabled"], False)
         self.assertEqual(metadata["see_also"], "caller value")
@@ -221,7 +233,8 @@ The code belongs to Parameters.
         [chunk] = chunk_markdown_file(
             source, docs_root, max_chunk_tokens=200, token_counter=len
         )
-        self.assertEqual(chunk.metadata, {"document_title": "A123456 Alarm"})
+        self.assertEqual(chunk.attributes, {})
+        self.assertEqual(chunk.provenance.document_title, "A123456 Alarm")
 
     def test_fitting_table_and_callout_stay_whole(self):
         text = (
@@ -266,7 +279,9 @@ The code belongs to Parameters.
             self.assertEqual(chunk.token_count, len(rendered))
             self.assertLessEqual(chunk.token_count, 58)
             self.assertTrue(
-                chunk.text.endswith(text[chunk.start_offset : chunk.end_offset])
+                chunk.text.endswith(
+                    text[chunk.provenance.start_offset : chunk.provenance.end_offset]
+                )
             )
         self.assertEqual(
             [row for c in table_chunks for row in rows if row in c.text], rows
@@ -284,7 +299,9 @@ The code belongs to Parameters.
         for chunk in fragments:
             self.assertTrue(chunk.text.startswith("Description: "))
             self.assertTrue(
-                chunk.text.endswith(text[chunk.start_offset : chunk.end_offset])
+                chunk.text.endswith(
+                    text[chunk.provenance.start_offset : chunk.provenance.end_offset]
+                )
             )
             self.assertEqual(chunk.token_count, len(chunk.text))
             self.assertLessEqual(chunk.token_count, 38)
@@ -299,7 +316,10 @@ The code belongs to Parameters.
             )
             self.assertGreater(len(chunks), 1)
             self.assertTrue(
-                all(c.text == text[c.start_offset : c.end_offset] for c in chunks)
+                all(
+                    c.text == text[c.provenance.start_offset : c.provenance.end_offset]
+                    for c in chunks
+                )
             )
 
     def test_nonmonotonic_counts_at_preferred_boundary(self):
@@ -322,7 +342,7 @@ The code belongs to Parameters.
     def test_h1_inside_code_does_not_become_document_title(self):
         text = "```markdown\n# Example code\n```\n\nBody.\n"
         chunks, _ = self.chunk_text(text)
-        self.assertEqual(chunks[0].metadata["document_title"], "Guide")
+        self.assertEqual(chunks[0].provenance.document_title, "Guide")
 
 
 if __name__ == "__main__":

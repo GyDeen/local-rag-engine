@@ -6,7 +6,7 @@ import pytest
 
 from rag_engine.cli import retrieve as cli
 from rag_engine.engine.retrieve import retrieve_evidence
-from rag_storage.models import Chunk
+from rag_storage.models import Chunk, Provenance
 
 
 def _chunk(chunk_id: str, source_path: str, section: str, start: int = 0) -> Chunk:
@@ -14,14 +14,15 @@ def _chunk(chunk_id: str, source_path: str, section: str, start: int = 0) -> Chu
     return Chunk(
         chunk_id=chunk_id,
         embedding=[],
-        document_id=source_path,
-        source_path=[source_path],
-        section=section,
-        start_offset=start,
-        end_offset=start + len(text),
-        metadata={},
         text=text,
         token_count=len(text.split()) + 2,
+        provenance=Provenance(
+            document_id=source_path,
+            source_path=[source_path],
+            section=section,
+            start_offset=start,
+            end_offset=start + len(text),
+        ),
     )
 
 

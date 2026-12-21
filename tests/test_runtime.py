@@ -14,7 +14,7 @@ import pytest
 
 from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings, resources
-from rag_storage.models import Chunk
+from rag_storage.models import Chunk, Provenance
 
 
 @pytest.fixture
@@ -29,15 +29,16 @@ def runtime_dependencies(tmp_path, monkeypatch):
     database.search.return_value = [
         Chunk(
             chunk_id="manual-1",
-            document_id="manual.md",
-            source_path=["manual.md"],
-            section="Recovery",
             embedding=[1.0, 0.0],
-            start_offset=0,
-            end_offset=len(text),
-            metadata={},
             text=text,
             token_count=len(text.split()) + 2,
+            provenance=Provenance(
+                document_id="manual.md",
+                source_path=["manual.md"],
+                section="Recovery",
+                start_offset=0,
+                end_offset=len(text),
+            ),
         )
     ]
     encoder = Mock()
@@ -249,8 +250,11 @@ def test_runtime_file_cap_is_fixed_and_used_for_every_request(runtime_dependenci
         replace(
             first_chunk,
             chunk_id="second-1",
-            document_id="second.md",
-            source_path=["second.md"],
+            provenance=replace(
+                first_chunk.provenance,
+                document_id="second.md",
+                source_path=["second.md"],
+            ),
         )
     )
     deps.cross_encoder.predict.return_value = [0.9, 0.8]
@@ -258,9 +262,9 @@ def test_runtime_file_cap_is_fixed_and_used_for_every_request(runtime_dependenci
     service = RagService(runtime)
     for question in deps.questions:
         result = service.retrieve_question(question)
-        assert {tuple(item.chunk.source_path) for item in result.evidence} == {
-            ("manual.md",)
-        }
+        assert {
+            tuple(item.chunk.provenance.source_path) for item in result.evidence
+        } == {("manual.md",)}
     with pytest.raises(FrozenInstanceError):
         runtime.file_limit = 2
     with pytest.raises(TypeError):
@@ -434,7 +438,7 @@ def test_profile_replays_retrieval_across_cli_app_and_evaluation(
             }
         )
     )
-    deps.database.search.return_value[0].metadata = {"source_pages": [1]}
+    deps.database.search.return_value[0].provenance.source_pages = [1]
     profile = json.loads(Path("configs/techmanualqa.json").read_text())
     profile["retrieval"].update(
         database_path=str(tmp_path),

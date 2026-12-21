@@ -14,7 +14,7 @@ from rag_engine.serving.app import create_app
 from rag_engine.serving.concurrency import create_backend
 from rag_eval.benchmarks.run import _run_case
 from rag_eval.result_evaluation import summarize_question_results
-from rag_index.builder import create_database
+from rag_index.builder import IndexBuilder
 from rag_index.ingestion import ingest_documents
 from rag_index.metadata_extraction import MetadataFieldRule
 from rag_storage.backends import open_database
@@ -55,12 +55,12 @@ def test_ingest_index_and_question_without_labels_or_catalogue(tmp_path):
     ).read_text()
     embedder = Embedder()
     database_path = tmp_path / "index"
-    create_database(
+    IndexBuilder(
         embedder,
         output / "documents",
         database_path=database_path,
         collection_name="general",
-    )
+    ).create()
     service = RagService(
         RagRuntime(
             embedder=embedder,
@@ -108,7 +108,7 @@ def test_document_metadata_controls_http_retrieval(tmp_path):
         )
     embedder = Embedder()
     database_path = tmp_path / "index"
-    create_database(
+    IndexBuilder(
         embedder,
         docs,
         database_path=database_path,
@@ -123,7 +123,7 @@ def test_document_metadata_controls_http_retrieval(tmp_path):
             for name in ("north.md", "south.md", "old.md")
         },
         max_chunk_tokens=40,
-    )
+    ).create()
     service = RagService(
         RagRuntime(
             embedder=embedder,

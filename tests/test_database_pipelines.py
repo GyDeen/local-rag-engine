@@ -18,7 +18,7 @@ from rag_common.settings import DEFAULT_COLLECTION_NAME, DEFAULT_CROSS_ENCODER_M
 from rag_engine.cli import retrieve as cli
 from rag_engine.engine.retrieve import retrieve_evidence
 from rag_index import cli as index_cli
-from rag_index.builder import create_database
+from rag_index.builder import IndexBuilder
 from rag_storage import backends
 from rag_storage.backends import (
     open_database,
@@ -26,7 +26,7 @@ from rag_storage.backends import (
 )
 from rag_storage.chroma import create_chroma_database
 from rag_storage.lexical import LexicalIndex
-from rag_storage.models import Chunk, SearchFilters
+from rag_storage.models import Chunk, Provenance, SearchFilters
 
 
 class FakeEmbedder:
@@ -65,12 +65,12 @@ def test_build_once_then_retrieve_without_sources_or_document_embedding(
 ):
     path = tmp_path / "index"
     embedder = FakeEmbedder()
-    count = create_database(
+    count = IndexBuilder(
         embedder,
         source_docs,
         database_path=path,
         metadata_by_document={"manual.md": {"domain": "service"}},
-    )
+    ).create()
     client = chromadb.PersistentClient(path=str(path))
     collection = client.get_collection(DEFAULT_COLLECTION_NAME, embedding_function=None)
     before = collection.get(include=["metadatas", "embeddings"])
@@ -98,7 +98,7 @@ def test_build_once_then_retrieve_without_sources_or_document_embedding(
         )
         (evidence,) = result.evidence
         assert evidence.chunk.chunk_id == "manual.md#0"
-        assert evidence.chunk.source_path == ["manual.md"]
+        assert evidence.chunk.provenance.source_path == ["manual.md"]
         assert evidence.text == embedder.calls[0][0]
         assert evidence.chunk.token_count == len(evidence.text.split()) + 2
     assert embedder.calls[1:] == ["Worker fault", "Worker fault"]
@@ -110,7 +110,7 @@ def test_build_once_then_retrieve_without_sources_or_document_embedding(
 
 def test_lexical_updates_are_visible_to_an_existing_reader(tmp_path, source_docs):
     path = tmp_path / "index"
-    create_database(FakeEmbedder(), source_docs, database_path=path)
+    IndexBuilder(FakeEmbedder(), source_docs, database_path=path).create()
     writer = open_database(database_path=path)
     chunk = writer.get_chunk_by_id("manual.md#0")
     with closing(LexicalIndex(path=writer._lexical_path)) as reader:
@@ -122,11 +122,49 @@ def test_lexical_updates_are_visible_to_an_existing_reader(tmp_path, source_docs
         assert reader.search("thermocouple", filters=None, limit=10) == []
 
 
+def test_mixed_upsert_replaces_only_matching_ids_and_can_retry(
+    tmp_path, source_docs, monkeypatch
+):
+    path = tmp_path / "index"
+    IndexBuilder(FakeEmbedder(), source_docs, database_path=path).create()
+    db = open_database(database_path=path)
+    original = db.get_chunk_by_id("manual.md#0")
+    updated = replace(original, text="thermocouple")
+    new = replace(original, chunk_id="new", text="sensor")
+
+    with pytest.raises(DatabaseError, match="Duplicate"):
+        db.upsert_chunks([original, updated])
+    assert db.get_chunk_by_id(original.chunk_id) == original
+
+    def fail_add(**kwargs):
+        raise OSError("interrupted before insert")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db._collection, "add", fail_add)
+        with pytest.raises(DatabaseError):
+            db.upsert_chunks([updated, new])
+    assert db.get_chunk_by_id(original.chunk_id) is None
+    db.upsert_chunks([updated, new])
+    assert db.get_chunk_by_id(original.chunk_id) == updated
+    with closing(LexicalIndex(path=db._lexical_path)) as reader:
+        assert reader.search("thermocouple", None) == [original.chunk_id]
+        assert reader.search("sensor", None) == ["new"]
+
+    db.upsert_chunks([updated, replace(new, chunk_id="another", text="gauge")])
+    assert db.get_chunk_by_id("another").text == "gauge"
+    assert db.get_chunk_by_id(original.chunk_id) == updated
+    assert db.get_chunk_by_id("new") == new
+    with closing(LexicalIndex(path=db._lexical_path)) as reader:
+        assert reader.search("reset", None) == []
+        assert reader.search("thermocouple", None) == [original.chunk_id]
+        assert reader.search("sensor", None) == ["new"]
+
+
 def test_missing_bm25_index_requires_rebuild(tmp_path, source_docs):
     from rag_common.exceptions import DatabaseError
 
     path = tmp_path / "index"
-    create_database(FakeEmbedder(), source_docs, database_path=path)
+    IndexBuilder(FakeEmbedder(), source_docs, database_path=path).create()
     database = open_database(database_path=path)
     database._lexical_path.unlink()
     original = database.get_chunk_by_id("manual.md#0")
@@ -143,7 +181,7 @@ def test_invalid_bm25_state_does_not_trigger_recovery(tmp_path, source_docs):
     from rag_common.exceptions import DatabaseError
 
     path = tmp_path / "index"
-    create_database(FakeEmbedder(), source_docs, database_path=path)
+    IndexBuilder(FakeEmbedder(), source_docs, database_path=path).create()
     database = open_database(database_path=path)
     with closing(sqlite3.connect(database._lexical_path)) as connection:
         connection.execute("PRAGMA user_version = 0")
@@ -159,17 +197,17 @@ def test_next_write_repairs_an_interrupted_lexical_update(
     tmp_path, source_docs, monkeypatch
 ):
     path = tmp_path / "index"
-    create_database(FakeEmbedder(), source_docs, database_path=path)
+    IndexBuilder(FakeEmbedder(), source_docs, database_path=path).create()
     writer = open_database(database_path=path)
     original = writer.get_chunk_by_id("manual.md#0")
-    upsert = writer._collection.upsert
+    add = writer._collection.add
 
     def interrupt_after_chroma(**kwargs):
-        upsert(**kwargs)
+        add(**kwargs)
         raise OSError("interrupted")
 
     with monkeypatch.context() as patch:
-        patch.setattr(writer._collection, "upsert", interrupt_after_chroma)
+        patch.setattr(writer._collection, "add", interrupt_after_chroma)
         with pytest.raises(DatabaseError):
             writer.upsert_chunks([replace(original, text="replacement")])
     with closing(LexicalIndex(path=writer._lexical_path)) as reader:
@@ -216,14 +254,17 @@ def test_cross_encoder_blends_stage_one_scores_only_after_hybrid_search(
             Chunk(
                 chunk_id=chunk_id,
                 embedding=vector,
-                document_id="manual.md",
-                source_path=["manual.md"],
-                section="Recovery",
-                start_offset=i * 64,
-                end_offset=i * 64 + len(text),
                 text=text,
                 token_count=len(text.split()) + 2,
-                metadata={"product": product, "source_pages": [7]},
+                attributes={"product": product},
+                provenance=Provenance(
+                    document_id="manual.md",
+                    source_path=["manual.md"],
+                    section="Recovery",
+                    start_offset=i * 64,
+                    end_offset=i * 64 + len(text),
+                    source_pages=[7],
+                ),
             )
             for i, (chunk_id, vector, text, product) in enumerate(passages)
         ]
@@ -275,7 +316,7 @@ def test_cross_encoder_blends_stage_one_scores_only_after_hybrid_search(
     assert ("activation_fn" in model.predict.call_args.kwargs) is hybrid_search
     assert (database._lexical_index is not None) is hybrid_search
     assert all(
-        candidate.chunk.metadata["source_pages"] == [7] for candidate in candidates
+        candidate.chunk.provenance.source_pages == [7] for candidate in candidates
     )
     embedder.encode.assert_called_once_with("APAR-413", normalize_embeddings=True)
 
@@ -308,24 +349,24 @@ def test_build_rejects_existing_collection_and_allows_new_configuration(
     )
     path = tmp_path / "index"
     embedder = FakeEmbedder()
-    original_count = create_database(embedder, source_docs, database_path=path)
+    original_count = IndexBuilder(embedder, source_docs, database_path=path).create()
     with pytest.raises(InternalError, match="already exists"):
-        create_database(
+        IndexBuilder(
             embedder,
             source_docs,
             database_path=path,
             max_chunk_tokens=10,
             overlap_tokens=2,
-        )
+        ).create()
     assert len(embedder.calls) == 1
-    new_count = create_database(
+    new_count = IndexBuilder(
         embedder,
         source_docs,
         database_path=path,
         collection_name="experiment_t10_o2",
         max_chunk_tokens=10,
         overlap_tokens=2,
-    )
+    ).create()
     client = chromadb.PersistentClient(path=str(path))
     assert client.get_collection(DEFAULT_COLLECTION_NAME).count() == original_count
     assert client.get_collection("experiment_t10_o2").count() == new_count
@@ -341,13 +382,13 @@ def test_invalid_configuration_does_not_create_database(
 ):
     path = tmp_path / "index"
     with pytest.raises(ValueError):
-        create_database(
+        IndexBuilder(
             FakeEmbedder(),
             source_docs,
             database_path=path,
             max_chunk_tokens=max_chunk_tokens,
             overlap_tokens=overlap_tokens,
-        )
+        ).create()
     assert not path.exists()
 
 
@@ -361,7 +402,9 @@ def test_index_defaults_to_model_limit_and_counts_prompt_and_special_tokens(
     tokenizer = embedder.tokenizer
     embedder.tokenizer = Mock(wraps=tokenizer)
 
-    count = create_database(embedder, source_docs, database_path=tmp_path / "index")
+    count = IndexBuilder(
+        embedder, source_docs, database_path=tmp_path / "index"
+    ).create()
 
     assert count > 1
     for call in embedder.tokenizer.call_args_list:
@@ -397,21 +440,21 @@ def test_index_respects_both_model_windows(tmp_path, source_docs, monkeypatch):
     )
     path = tmp_path / "index"
     with pytest.raises(ValueError, match="model input limit"):
-        create_database(
+        IndexBuilder(
             FakeEmbedder(),
             source_docs,
             max_chunk_tokens=14,
             cross_encoder_model="model/cross-encoder",
             database_path=path,
-        )
+        ).create()
     assert not path.exists()
 
-    count = create_database(
+    count = IndexBuilder(
         FakeEmbedder(),
         source_docs,
         cross_encoder_model="model/cross-encoder",
         database_path=path,
-    )
+    ).create()
 
     database = open_database(database_path=path)
     chunks = [database.get_chunk_by_id(f"manual.md#{index}") for index in range(count)]
@@ -429,17 +472,12 @@ def test_index_requires_token_counts(tmp_path, source_docs, invalid_count):
     from rag_common.exceptions import SourceDocumentError
 
     path = tmp_path / "index"
-    create_database(FakeEmbedder(), source_docs, database_path=path)
+    IndexBuilder(FakeEmbedder(), source_docs, database_path=path).create()
     collection = chromadb.PersistentClient(path=str(path)).get_collection(
         DEFAULT_COLLECTION_NAME, embedding_function=None
     )
-    record = collection.get(ids=["manual.md#0"], include=["documents", "embeddings"])
-    stored = json.loads(record["documents"][0])
-    stored["token_count"] = invalid_count
     collection.update(
-        ids=record["ids"],
-        embeddings=record["embeddings"],
-        documents=[json.dumps(stored)],
+        ids=["manual.md#0"], metadatas=[{"rag_token_count": invalid_count}]
     )
 
     database = open_database(database_path=path)
@@ -452,13 +490,15 @@ def test_missing_embedder_prompt_does_not_create_database(tmp_path, source_docs)
     embedder.default_prompt_name = "passage"
     path = tmp_path / "index"
     with pytest.raises(ValueError, match="default_prompt_name"):
-        create_database(embedder, source_docs, database_path=path)
+        IndexBuilder(embedder, source_docs, database_path=path).create()
     assert not path.exists()
 
 
 def test_empty_source_does_not_create_database(tmp_path):
     with pytest.raises(ValueError, match="No documentation chunks"):
-        create_database(FakeEmbedder(), tmp_path, database_path=tmp_path / "index")
+        IndexBuilder(
+            FakeEmbedder(), tmp_path, database_path=tmp_path / "index"
+        ).create()
     assert not (tmp_path / "index").exists()
 
 
@@ -531,10 +571,11 @@ def FakeEmbedderFactory(model):
 
 
 def test_index_cli_passes_build_configuration(tmp_path, monkeypatch, capsys):
-    builder = Mock(return_value=12)
+    builder = Mock()
+    builder.return_value.create.return_value = 12
     embedder = FakeEmbedder()
     load_embedder = Mock(return_value=embedder)
-    monkeypatch.setattr(index_cli, "create_database", builder)
+    monkeypatch.setattr(index_cli, "IndexBuilder", builder)
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers",
@@ -574,8 +615,9 @@ def test_index_cli_passes_build_configuration(tmp_path, monkeypatch, capsys):
 
 
 def test_index_cli_skips_the_ce_tokenizer_when_ce_is_disabled(monkeypatch):
-    builder = Mock(return_value=1)
-    monkeypatch.setattr(index_cli, "create_database", builder)
+    builder = Mock()
+    builder.return_value.create.return_value = 1
+    monkeypatch.setattr(index_cli, "IndexBuilder", builder)
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers",
@@ -670,7 +712,9 @@ def test_table_headers_survive_embedding_storage_and_evidence(tmp_path):
     source.write_text(schema + "\n".join(rows), encoding="utf-8")
     embedder = FakeEmbedder()
     index = tmp_path / "index"
-    count = create_database(embedder, docs, database_path=index, max_chunk_tokens=17)
+    count = IndexBuilder(
+        embedder, docs, database_path=index, max_chunk_tokens=17
+    ).create()
     assert count == len(rows)
     assert embedder.calls == [[schema + row for row in rows]]
     source.unlink()
@@ -700,4 +744,81 @@ def test_incomplete_record_requires_rebuild(field):
     )
     del record[field]
     with pytest.raises(SourceDocumentError, match="Rebuild"):
-        ChromaDatabaseAdapter._to_chunk("manual#3", [], {}, json.dumps(record))
+        text = record.pop("text", None)
+        ChromaDatabaseAdapter._to_chunk(
+            "manual#3", [], {f"rag_{key}": value for key, value in record.items()}, text
+        )
+
+
+def test_chroma_plain_text_and_namespaced_metadata(tmp_path):
+    from rag_engine.engine.retrieve.evidence import Evidence, to_stored
+
+    database = create_chroma_database(tmp_path / "db")
+    text = '{"text": "Battery E203", "value": 42}'
+    source = Provenance(
+        document_id="guides/guide.md",
+        source_path=["guides", "guide.md"],
+        section="Maintenance > Battery",
+        start_offset=10,
+        end_offset=10 + len(text),
+        source_document="guide.pdf",
+        source_location="manuals/guide.pdf",
+        document_title="Guide",
+        source_pages=[7],
+    )
+    attributes = {
+        "section": "custom",
+        "rag_document_id": "user value",
+        "tags": ["power", "repair"],
+        "revision": 0,
+        "retired": False,
+    }
+    chunk = Chunk("guides/guide.md#0", [1.0, 0.0], text, 12, source, attributes)
+    database.upsert_chunks([chunk])
+    stored = database._collection.get(
+        ids=[chunk.chunk_id], include=["documents", "metadatas"]
+    )
+    assert stored["documents"] == [text]
+    assert list(database._stored_passages()) == [(chunk.chunk_id, text)]
+    [metadata] = stored["metadatas"]
+    assert metadata["rag_section"] == source.section
+    assert metadata["attr_section"] == "custom"
+    assert metadata["rag_document_id"] == source.document_id
+    assert metadata["attr_rag_document_id"] == "user value"
+    assert metadata["rag_source_pages"] == [7]
+    assert metadata["rag_token_count"] == 12
+    assert metadata["attr_tags"] == ["power", "repair"]
+    assert database.get_chunk_by_id(chunk.chunk_id) == chunk
+    filters = SearchFilters(
+        {"source_pages": 7, "tags": "power", "revision": 0, "retired": False}
+    )
+    assert database.search(chunk.embedding, filters) == [chunk]
+    [(hit, _)] = database.hybrid_search("E203", chunk.embedding, filters, 1)
+    assert hit == chunk
+    public = to_stored(Evidence(hit, text))["metadata"]
+    assert public["source_pages"] == [7]
+    assert public["tags"] == attributes["tags"]
+    assert "attr_tags" not in public
+    assert "rag_section" not in public
+
+    updated = replace(
+        chunk, attributes={"revision": 1}, provenance=replace(source, source_pages=None)
+    )
+    database.upsert_chunks([updated])
+    assert database.get_chunk_by_id(chunk.chunk_id) == updated
+    assert database.search(chunk.embedding, SearchFilters({"source_pages": 7})) == []
+    assert database.search(chunk.embedding, SearchFilters({"tags": "power"})) == []
+
+
+def test_extraction_rules_cannot_replace_citation_fields(tmp_path, source_docs):
+    from rag_index.metadata_extraction import MetadataFieldRule
+
+    path = tmp_path / "db"
+    with pytest.raises(ValueError, match="source fields"):
+        IndexBuilder(
+            FakeEmbedder(),
+            source_docs,
+            database_path=path,
+            metadata_fields={"source_pages": MetadataFieldRule(labels=["Page"])},
+        ).create()
+    assert not (path / "chroma.sqlite3").exists()

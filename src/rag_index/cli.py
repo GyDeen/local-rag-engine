@@ -1,4 +1,4 @@
-"""Command-line entry point for one-time documentation indexing."""
+"""Command-line entry point for offline indexing and recovery."""
 
 import argparse
 import json
@@ -14,7 +14,7 @@ from rag_common.model_arguments import (
     resolve_arguments,
 )
 from rag_common.settings import DEFAULT_MAX_CHUNK_TOKENS
-from rag_index.builder import create_database
+from rag_index.builder import IndexBuilder
 from rag_index.metadata_extraction import MetadataFieldRule
 from rag_storage.models import MetadataKey
 
@@ -79,7 +79,7 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Load indexing dependencies and build one new collection."""
+    """Run the selected offline index operation."""
 
     configure_logging()
     arguments = _parse_arguments(argv)
@@ -103,13 +103,10 @@ def main(argv: list[str] | None = None) -> int:
     from sentence_transformers import SentenceTransformer
 
     retrieval = arguments.settings.retrieval
-    count = create_database(
+    builder = IndexBuilder(
         embedder=SentenceTransformer(retrieval.embedding_model),
         docs_root=index.docs_root,
         embedding_model=retrieval.embedding_model,
-        resume=arguments.resume,
-        sync=arguments.sync,
-        prune=arguments.prune,
         max_chunk_tokens=index.max_chunk_tokens,
         overlap_tokens=index.overlap_tokens,
         cross_encoder_model=(
@@ -124,6 +121,12 @@ def main(argv: list[str] | None = None) -> int:
         database_path=retrieval.database_path,
         collection_name=retrieval.collection,
     )
+    if arguments.resume:
+        count = builder.resume()
+    elif arguments.sync:
+        count = builder.sync(prune=arguments.prune)
+    else:
+        count = builder.create()
     print(json.dumps({"collection": retrieval.collection, "indexed_chunks": count}))
     return 0
 
