@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt, Validat
 from rag_common.exceptions import IndexingError
 
 BATCH_SIZE = 128
+SCHEMA_VERSION = 2
 
 
 class BuildSettings(BaseModel):
@@ -30,7 +31,7 @@ class Document(BaseModel):
 
 class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    schema_version: Literal[1]
+    schema_version: Literal[SCHEMA_VERSION]
     collection_id: str
     settings: BuildSettings
     documents: dict[str, Document]
@@ -76,7 +77,15 @@ class Manifest(BaseModel):
     def load(cls, path: Path, collection_id: str, *, ready: bool = True):
         try:
             state = cls.model_validate_json(path.read_bytes())
-        except (FileNotFoundError, ValidationError) as exc:
+        except ValidationError as exc:
+            if any(error["loc"] == ("schema_version",) for error in exc.errors()):
+                raise IndexingError(
+                    "Incompatible index schema. Rebuild into a fresh collection."
+                ) from exc
+            raise IndexingError(
+                "Invalid index manifest. Rebuild into a fresh collection."
+            ) from exc
+        except FileNotFoundError as exc:
             raise IndexingError(
                 "Missing or invalid index manifest. Rebuild into a fresh collection."
             ) from exc
