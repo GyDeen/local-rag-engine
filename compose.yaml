@@ -3,7 +3,7 @@
 #   docker compose build
 #   docker compose up -d ollama
 #   docker compose exec ollama ollama pull qwen3:4b
-#   docker compose run --rm app python -m rag_engine.cli.index --config configs/default.json  # Build the vector database index
+#   docker compose run --rm app python -m rag_index --config configs/default.json  # Build the vector database index
 #   docker compose up -d app                              # http://localhost:8000/docs
 #
 # For the live-edit developer setup, use compose.dev.yaml instead.

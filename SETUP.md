@@ -45,7 +45,7 @@ In another terminal with the environment activated:
 
 ```bash
 ollama pull qwen3:4b
-PYTHONPATH=src python -m rag_engine.cli.index --config configs/default.json
+PYTHONPATH=src python -m rag_index --config configs/default.json
 PYTHONPATH=src python -m uvicorn rag_engine.serving.app:create_app --factory --host 127.0.0.1 --port 8000 --workers 1
 ```
 
@@ -69,8 +69,8 @@ export PYTHONPATH=src
 
 corpus=data/processed/my-corpus
 embedding=sentence-transformers/all-MiniLM-L6-v2
-python -m rag_engine.cli.ingest /path/to/documents --output "$corpus"
-python -m rag_engine.cli.index --config configs/default.json --docs-root "$corpus/documents" \
+python -m rag_index.ingestion /path/to/documents --output "$corpus"
+python -m rag_index --config configs/default.json --docs-root "$corpus/documents" \
   --database-path "$corpus/index" --collection my-documents \
   --embedding-model "$embedding" --max-chunk-tokens 256
 
@@ -136,7 +136,7 @@ corpus, run these commands in a separate shell after installing dependencies.
 export PYTHONPATH=src
 profile=configs/default.json
 encoder=cross-encoder/ms-marco-MiniLM-L6-v2
-python -m rag_engine.cli.index --config "$profile" --collection demo_minilm_384 \
+python -m rag_index --config "$profile" --collection demo_minilm_384 \
   --cross-encoder-model "$encoder" --max-chunk-tokens 384
 python -m rag_engine.cli.retrieve --config "$profile" --collection demo_minilm_384 \
   --cross-encoder-model "$encoder" --rerank-metadata none --dense-weight 0.15 \
@@ -171,6 +171,57 @@ updates it with each chunk batch. Hybrid search reopens that file across runs.
 Hybrid search and chunk writes require this file. If it is missing, build a
 fresh collection. Dense-only reads can still use the stored vectors.
 
+## Resume or update an offline index
+
+Use `python -m rag_index` for offline indexing. See the [package documentation](src/rag_index/README.md) for recovery limits and deployment assumptions.
+
+Stop the service and other readers before changing a collection. Run the index
+CLI from the repository root with the same profile and build overrides each time.
+Choose one command per operation.
+
+```bash
+export PYTHONPATH=src
+profile=configs/default.json
+
+# First build into a fresh collection
+python -m rag_index --config "$profile"
+
+# Resume an interrupted build or update with the original inputs
+python -m rag_index --config "$profile" --resume
+
+# Add new documents and replace modified documents
+python -m rag_index --config "$profile" --sync
+
+# Also remove indexed documents missing from the complete source tree
+python -m rag_index --config "$profile" --sync --prune
+```
+
+- **Input.** Supply the complete Markdown tree in `index.docs_root`. For converted
+  documents, refresh the Markdown and ingestion manifest together before syncing.
+  The CLI scans the whole tree but chunks and embeds only new or changed documents.
+  Fingerprints include source bytes, provenance, per-document metadata and extraction
+  rules. Changing a global extraction rule can affect every document.
+- **Removal.** Paths relative to the root identify documents. Renames count as a
+  deletion and an addition. Missing paths abort a normal sync before any changes.
+  Use `--prune` only after checking the complete tree. Empty corpora are refused.
+- **Recovery.** Updates happen in place. If interrupted, keep the same inputs and
+  use `--resume` alone, including after an interrupted prune. The indexer recreates
+  the plan, skips committed embedding batches and verifies both stores before
+  publishing. The CLI prints the total number of chunks in the resulting collection.
+  Restart the service after success.
+- **Compatibility.** Keep the collection's `index-<collection-id>.json` alongside
+  Chroma and the lexical SQLite file. Schema 2 stores plain chunk text in Chroma.
+  For schema 1 or missing manifests, build in a fresh collection and point the
+  retrieval profile at it. You can reuse the original Markdown and provenance.
+  For a different embedding model, chunk budget, overlap or indexing cross-encoder,
+  build a new collection too.
+  The runtime checks the configured embedding model identifier. Pin model files
+  yourself if a model can change under the same name.
+- **Availability.** A failed in-place update stays unavailable until resumed.
+  To keep the previous corpus available or support manual rollback, build in a
+  separate directory and switch the profile after verification. If original
+  inputs cannot be restored, build a fresh collection.
+
 ## Chunk sizing
 
 Indexing defaults to 512 tokens per chunk, capped by the embedder and the
@@ -185,7 +236,7 @@ for citation requirements.
 
 ## Index and filter document metadata
 
-Pass `--metadata-fields fields.json` to `rag_engine.cli.index` to extract fields
+Pass `--metadata-fields fields.json` to `rag_index` to extract fields
 from labelled Markdown lines such as `Model: North` and `Revision: 2`.
 
 ```json
@@ -195,11 +246,17 @@ from labelled Markdown lines such as `Model: North` and `Revision: 2`.
 }
 ```
 
+The indexer keeps extracted properties in `Chunk.attributes`. You can also supply
+a list of tags in the per-document JSON, for example `{"guide.md": {"tags": ["power", "repair"]}}`.
+Use `{"tags": "power"}` as a filter. The names `document_title`, `source_document`,
+`source_location` and `source_pages` belong to provenance. They remain available
+for filtering and explicit source metadata, and are reserved in extraction rules.
+
 The indexer applies each extracted value to the document's chunks. Supported
 types are `string` (the default), `integer`, `number`, and `boolean`. Fields with
 missing, conflicting, or invalid values are omitted. Use `--metadata` with a
 JSON map from relative document paths to metadata objects to supply or override
-values. Start with a fresh index to apply new fields to existing documents.
+values. Run `--sync` to apply metadata changes to existing documents.
 
 Send explicit `filters` with `POST /api/v1/ask`. Each field must match the
 indexed scalar value or an item in an indexed array. Multiple fields must all
@@ -215,7 +272,7 @@ match. Filter strings are case-sensitive.
 docker compose build
 docker compose up -d ollama
 docker compose exec ollama ollama pull qwen3:4b
-docker compose run --rm app python -m rag_engine.cli.index --config configs/default.json
+docker compose run --rm app python -m rag_index --config configs/default.json
 docker compose up -d app
 ```
 
@@ -227,7 +284,7 @@ For development against host Ollama, use `compose.dev.yaml` instead:
 
 ```bash
 docker compose -f compose.dev.yaml build
-docker compose -f compose.dev.yaml run --rm dev python -m rag_engine.cli.index --config configs/default.json
+docker compose -f compose.dev.yaml run --rm dev python -m rag_index --config configs/default.json
 docker compose -f compose.dev.yaml up -d dev
 ```
 
@@ -284,7 +341,7 @@ the service.
 ```bash
 python -m pip install -r requirements/requirements-service.txt
 export PYTHONPATH=src
-python -m rag_engine.cli.index --config configs/default.json --collection demo-docs
+python -m rag_index --config configs/default.json --collection demo-docs
 RAG_CONFIG= RAG_COLLECTION=demo-docs RAG_RETRIEVAL_ONLY=1 \
   python -m uvicorn rag_engine.serving.app:create_app --factory --host 127.0.0.1 --port 8000
 ```
@@ -344,7 +401,7 @@ CLI answer-cache files live separately in `data/answer_cache`. Generated data,
 outputs, local credentials, and virtual environments are excluded from Git.
 
 Build the index once before starting the service. The builder rejects an
-existing collection. After corpus changes, retain the previous index and build
+existing collection. For corpus changes, use [offline sync](#resume-or-update-an-offline-index) or build
 a replacement in a fresh path or collection. Keep the consumer's database path,
 collection, and embedding model consistent with the build. Indexing and CLI
 commands support path and collection options. For HTTP deployments without `RAG_CONFIG`, set `RAG_DATABASE_PATH`, `RAG_COLLECTION`, and
