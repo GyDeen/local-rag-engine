@@ -7,8 +7,9 @@ Run commands from the repository root. Use Python 3.14 as specified in
 
 ## Select a configuration
 
-The index, retrieve and answer commands require a JSON profile. Pass
-`--config configs/default.json` or set the path once in your shell.
+The index and benchmark commands require a JSON profile. For the demo index
+and HTTP service, pass `--config configs/default.json` to the indexer or set
+the path once in your shell.
 
 ```bash
 export RAG_CONFIG=configs/default.json
@@ -22,8 +23,8 @@ directory. Run from the repository root.
 
 [Default profile](configs/default.json) contains the bundled demo settings.
 The [benchmark configurations](docs/benchmarks.md#run-an-experiment-from-one-json-file)
-cover LinuxCNC, TechManualQA and its subsets, TechQA, PM209 and NFCorpus. Use a benchmark profile when
-running retrieval without a question.
+cover LinuxCNC, TechManualQA and its subsets, TechQA, PM209 and NFCorpus.
+Use the [HTTP API](#try-a-request) for individual questions.
 
 ## Local Python
 
@@ -53,7 +54,6 @@ Indexing also downloads the embedding model when it is not cached. Runtime
 startup loads the configured models and runs two fixed retrieval queries through
 the worker pool before logging `Service ready`. Warmup discards the results and
 does not generate answers. A retrieval error aborts startup and closes the pools.
-Single-question CLI commands skip warmup.
 
 Press Ctrl+C to stop the HTTP app. Stop a separately launched Ollama process
 in its own terminal when finished.
@@ -97,9 +97,9 @@ generation is disabled.
 ## Retrieval profiles
 
 Use the [same JSON profile](docs/benchmarks.md#run-an-experiment-from-one-json-file)
-with the index, retrieval and answer commands via `--config`. For a retrieval
-benchmark, omit the question and run
-`PYTHONPATH=src python -m rag_engine.cli.retrieve --config configs/techmanualqa.json`
+with the index and benchmark commands via `--config`. For a retrieval
+benchmark, run
+`PYTHONPATH=src python -m rag_eval --config configs/techmanualqa.json`
 after building the index. To change one setting for a single run, append a
 flag such as `--rerank-limit 10` and choose a new report with `--output`.
 Explicit CLI settings take priority over JSON fields. Missing fields use
@@ -138,10 +138,14 @@ profile=configs/default.json
 encoder=cross-encoder/ms-marco-MiniLM-L6-v2
 python -m rag_index --config "$profile" --collection demo_minilm_384 \
   --cross-encoder-model "$encoder" --max-chunk-tokens 384
-python -m rag_engine.cli.retrieve --config "$profile" --collection demo_minilm_384 \
-  --cross-encoder-model "$encoder" --rerank-metadata none --dense-weight 0.15 \
-  --rerank-limit 50 "How do I restart the demo worker?"
+RAG_CONFIG= RAG_COLLECTION=demo_minilm_384 RAG_RETRIEVAL_ONLY=1 \
+  RAG_CROSS_ENCODER_MODEL="$encoder" RAG_RERANK_METADATA=none \
+  RAG_DENSE_WEIGHT=0.15 RAG_RERANK_LIMIT=50 \
+  python -m uvicorn rag_engine.serving.app:create_app --factory
 ```
+
+From another terminal, send a request to `POST /api/v1/retrieve` using
+[Swagger UI](http://127.0.0.1:8000/docs).
 
 For a hybrid-only baseline on an existing compatible index use `--reranker none`
 or set `RAG_RERANKER=none` before starting the service.
@@ -153,7 +157,7 @@ rank fusion merges duplicate chunk IDs and keeps different chunks from the
 same page eligible. The cross-encoder scores the first 25 fused candidates.
 It determines their final order using only its own scores.
 
-| Decision | CLI and benchmark | Service | JSON under `retrieval` |
+| Decision | Benchmark CLI | Service | JSON under `retrieval` |
 | --- | --- | --- | --- |
 | Stage 1 depth per channel | `--chunk-limit` | 50 | `chunk_limit` |
 | Maximum chunks sent to the cross-encoder | `--rerank-limit` | `RAG_RERANK_LIMIT` | `rerank_limit` |
@@ -311,26 +315,39 @@ Use `filters` for environment details that have matching indexed metadata. Inclu
 other relevant environment details in the question so they can inform text search.
 Invalid input returns `422`, and a busy or unavailable backend returns `503`.
 
-## Development CLI
+## Benchmark CLI
+
+Use `python -m rag_eval` for both retrieval and generation. A `benchmark` profile
+selects the dataset and defaults. After indexing LinuxCNC, run the batch or
+[replay one benchmark question](docs/benchmarks.md#replay-one-benchmark-question).
 
 ```bash
-PYTHONPATH=src python -m rag_engine.cli.retrieve --config configs/default.json "How do I restart the demo worker?"
-PYTHONPATH=src python -m rag_engine.cli.answer --config configs/default.json "How do I restart the demo worker?"
+export PYTHONPATH=src
+python -m rag_eval --config configs/linuxcnc.json
+python -m rag_eval --config configs/linuxcnc.json --generate \
+  --case-id linuxcnc-03 --output output/linuxcnc/03-answer.json
 ```
 
-Use `--help` on a command for options. The index, retrieve, and answer commands
-accept `--embedding-model`, `--reranker`, and `--cross-encoder-model` to override
+Omit `--case-id` to use the profile's case selection. Use `--generate` or
+`--no-generate` to override `benchmark.generate` for one run. Generation
+requires Ollama. Choose a fresh `--output` path for each benchmark report.
+
+For answer judging, use `python -m rag_eval --config configs/evaluation.json`.
+It generates and judges answers from the configured cases. Pass `--input-results`
+with saved answer files to skip retrieval and generation.
+
+Run `python -m rag_eval --help` for options. Both `rag_index` and `rag_eval`
+accept `--embedding-model`, `--reranker` and `--cross-encoder-model` to override
 the corresponding fields in the selected profile.
 
-For `rag_engine.cli.retrieve`, `--database-path` selects the database directory
-and `--collection` selects a named index inside it. The CLI offers
-`--database-backend` only when multiple backends are registered. Chroma is
-the sole built-in backend.
+Use `--database-path` to select the database directory and `--collection` to
+select a named index inside it. Chroma is the sole built-in database backend.
 
-Use `--chunk-limit` for Stage 1 depth, `--rerank-limit` for the cross-encoder shortlist, `--evidence-rank-limit` for
-the number of ranked anchors and `--expansion-radius` for neighbours per side.
-Use `--case-limit` to sample a benchmark batch. Set `retrieval.file_limit`
-to cap the number of sources selected for evidence.
+Use `--chunk-limit` for Stage 1 depth, `--rerank-limit` for the cross-encoder
+shortlist, `--evidence-rank-limit` for the number of ranked anchors and
+`--expansion-radius` for neighbours per side. Use `--case-limit` (or `--limit`)
+to sample benchmark questions and `--file-limit` to cap the number of evidence
+sources per question.
 
 ## Retrieval-only service
 
@@ -390,15 +407,14 @@ server process and defaults to 1. `RAG_RETRIEVAL_QUEUE_SIZE` defaults to 32 wait
 calls. When both limits are reached, the service returns HTTP 503 for new retrievals.
 
 Set `RAG_EVIDENCE_RANK_LIMIT` to the number of ranked chunks to reserve before
-expanding neighbours. The default is three. The development
-retrieval and answer commands accept the same cutoff via `--evidence-rank-limit`.
+expanding neighbours. The default is three. `rag_eval` accepts
+the same cutoff via `--evidence-rank-limit`.
 If changing the model, pull its weights before startup.
 
 The default corpus path is in `configs/default.json`.
 The local vector index lives in `data/vector_db`. Docker stores it in the
 `vector-db` volume. The default collection is `docs_bge_m3_c1000_o100`.
-CLI answer-cache files live separately in `data/answer_cache`. Generated data,
-outputs, local credentials, and virtual environments are excluded from Git.
+Generated data, outputs, local credentials, and virtual environments are excluded from Git.
 
 Build the index once before starting the service. The builder rejects an
 existing collection. For corpus changes, use [offline sync](#resume-or-update-an-offline-index) or build

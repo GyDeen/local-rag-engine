@@ -17,6 +17,7 @@
     "k": 5,
     "metrics": [],
     "limit": null,
+    "case_id": null,
     "seed": 42,
     "retrieval_workers": 1,
     "concurrent_requests": 1,

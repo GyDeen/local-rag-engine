@@ -15,8 +15,8 @@ from chromadb.errors import InternalError
 
 from rag_common.exceptions import DatabaseError, IndexingError
 from rag_common.settings import DEFAULT_COLLECTION_NAME, DEFAULT_CROSS_ENCODER_MODEL
-from rag_engine.cli import retrieve as cli
 from rag_engine.engine.retrieve import retrieve_evidence
+from rag_eval import cli
 from rag_index import cli as index_cli
 from rag_index.builder import IndexBuilder
 from rag_storage import backends
@@ -524,11 +524,13 @@ def test_retrieval_uses_search_only_backend(monkeypatch):
     )
 
 
-def test_retrieval_cli_only_opens_database(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
+def test_retrieval_benchmark_opens_database_once(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RAG_CONFIG", "configs/techmanualqa.json")
     from rag_engine.engine.rerank.cross_encoder import strategy as cross_encoder
 
     question = "How do I restart the worker?"
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text(json.dumps({"question": question}))
     output_path = tmp_path / "retrieval.json"
     database = Mock(spec=["search"])
     database.search.return_value = []
@@ -547,7 +549,8 @@ def test_retrieval_cli_only_opens_database(tmp_path, monkeypatch, capsys):
     assert (
         cli.main(
             [
-                question,
+                "--cases",
+                str(cases),
                 "--output",
                 str(output_path),
                 "--dense-weight",
@@ -558,11 +561,11 @@ def test_retrieval_cli_only_opens_database(tmp_path, monkeypatch, capsys):
     )
     opener.assert_called_once()
     assert strategy_factory.call_args.kwargs["dense_weight"] == 0.3
-    assert json.loads(output_path.read_text(encoding="utf-8")) == {
-        "question": question,
-        "results": [],
-    }
-    assert capsys.readouterr().out == f"Retrieval results written to {output_path}\n"
+    report = json.loads(output_path.read_text(encoding="utf-8"))
+    [row] = report["results"]
+    assert row["application"]["question"] == question
+    assert row["application"]["evidence"] == []
+    assert json.loads(capsys.readouterr().out) == report["summary"]
 
 
 def FakeEmbedderFactory(model):
@@ -650,7 +653,7 @@ def test_index_and_retrieve_resolve_the_same_models(monkeypatch):
         "model/from-cli",
     ]
     index_args = index_cli._parse_arguments(flags).settings.retrieval
-    retrieve_args = cli._parse_arguments(["What next?", *flags]).settings.retrieval
+    retrieve_args = cli._parse_arguments(flags).settings.retrieval
     assert (
         index_args.embedding_model
         == retrieve_args.embedding_model
@@ -688,7 +691,7 @@ def test_retrieval_import_does_not_load_creation_or_chroma():
             sys.executable,
             "-c",
             "import sys; sys.path.insert(0, 'src'); "
-            "import rag_engine.cli.retrieve; "
+            "import rag_eval.cli; "
             "assert 'chromadb' not in sys.modules; "
             "assert 'rag_index.builder' not in sys.modules; "
             "assert 'rag_index.chunking' not in sys.modules",

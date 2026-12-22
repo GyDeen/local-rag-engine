@@ -1,6 +1,5 @@
 """Exercise resource reuse through the real pipeline without downloading models."""
 
-import argparse
 import json
 import os
 import subprocess
@@ -14,6 +13,7 @@ import pytest
 
 from rag_engine.engine.rerank.base import RerankStrategy
 from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings, resources
+from rag_eval import cli
 from rag_storage.models import Chunk, Provenance
 
 
@@ -311,22 +311,26 @@ def test_evaluation_config_preserves_question_batch_path_and_cutoff(tmp_path):
 def test_batch_evaluation_accepts_questions_without_ids(
     runtime_dependencies, monkeypatch, override_cases
 ):
-    from rag_engine.cli import batch
-
     deps = runtime_dependencies
     cases_file = deps.docs_root / "questions.jsonl"
     cases_file.write_text(
         "\n".join(json.dumps({"question": question}) for question in deps.questions)
     )
-    from rag_engine.cli import answer
-
+    reference_file = deps.docs_root / "references.json"
+    reference_file.write_text(
+        json.dumps(
+            {"answers": {"case-1": {"answer": "Grounded guidance", "answerable": True}}}
+        )
+    )
     path = deps.docs_root / "evaluation.json"
     path.write_text(
         json.dumps(
             {
                 "retrieval": {},
                 "evaluation": {
-                    "cases": str(cases_file if not override_cases else "unused.jsonl")
+                    "cases": str(cases_file if not override_cases else "unused.jsonl"),
+                    "reference_answers": str(reference_file),
+                    "judges": ["cosine"],
                 },
             }
         )
@@ -334,7 +338,7 @@ def test_batch_evaluation_accepts_questions_without_ids(
     flags = ["--config", str(path)]
     if override_cases:
         flags.extend(["--cases", str(cases_file)])
-    config = answer._parse_arguments(flags).settings
+    config = cli._parse_arguments(flags).settings
     caller = Mock(
         return_value=json.dumps(
             {"status": "answered", "answer": "Grounded guidance [E1]"}
@@ -342,17 +346,9 @@ def test_batch_evaluation_accepts_questions_without_ids(
     )
     judge = Mock(return_value={"checked": True})
     monkeypatch.setattr("rag_engine.serving.answers.call_ollama_llm", caller)
-    monkeypatch.setattr(batch.judge_results, "judge", judge)
+    monkeypatch.setattr("rag_eval.judge_results.judge", judge)
     output_dir = deps.docs_root / "results"
-    arguments = argparse.Namespace(
-        cases=cases_file if override_cases else None,
-        case_ids=None,
-        output_dir=output_dir,
-    )
-    references = {
-        "answers": {"case-1": {"answer": "Grounded guidance", "answerable": True}}
-    }
-    assert batch._generate_and_judge(arguments, config, references, None) == 0
+    assert cli.main([*flags, "--output-dir", str(output_dir)]) == 0
     deps.encoder_factory.assert_called_once()
     deps.cross_encoder_factory.assert_called_once()
     deps.database_factory.assert_called_once()
@@ -379,6 +375,38 @@ def test_batch_evaluation_accepts_questions_without_ids(
     assert all(result["answer"] == "Grounded guidance [E1]" for result in results)
     assert results[0]["evaluation"] == {"checked": True}
     assert "evaluation" not in results[1]
+
+
+def test_evaluation_judges_saved_answers_without_retrieval(tmp_path, monkeypatch):
+    saved = Mock(return_value=0)
+    monkeypatch.setattr("rag_eval.judge_results.judge_saved_results", saved)
+    load = Mock(side_effect=AssertionError("unexpected model load"))
+    monkeypatch.setattr(RagRuntime, "load", load)
+    path = tmp_path / "evaluation.json"
+    profile = json.loads(Path("configs/evaluation.json").read_text())
+    profile["evaluation"]["judges"] = ["cosine"]
+    path.write_text(json.dumps(profile))
+    output = tmp_path / "judged"
+    assert (
+        cli.main(
+            [
+                "--config",
+                str(path),
+                "--case-ids",
+                "case-1",
+                "--input-results",
+                "old.json",
+                "--output-dir",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    saved.assert_called_once()
+    assert saved.call_args.kwargs["case_ids"] == ["case-1"]
+    assert saved.call_args.kwargs["input_results"] == [Path("old.json")]
+    assert saved.call_args.kwargs["output_dir"] == output
+    load.assert_not_called()
 
 
 @pytest.mark.parametrize("limit", [25, 7])
@@ -412,13 +440,14 @@ def test_manual_retrieval_defaults_keep_channel_depth(
     assert len(baseline.retrieve_question("Restart?").ranked) == 50
 
 
-def test_profile_replays_retrieval_across_cli_app_and_evaluation(
-    runtime_dependencies, monkeypatch, tmp_path
+@pytest.mark.parametrize("generate", [False, True])
+def test_profile_replays_http_request_in_benchmark(
+    runtime_dependencies, monkeypatch, tmp_path, generate, capsys
 ):
-    import asyncio
+    from fastapi.testclient import TestClient
 
-    from rag_engine.cli import retrieve
-    from rag_engine.serving.concurrency.backend import _load_service, _server_settings
+    from rag_engine.serving.app import create_app
+    from rag_engine.serving.models import QuestionResponse, RetrieveResponse
     from rag_engine.serving.warmup import WARMUP_QUERIES
     from rag_index import cli as index
 
@@ -427,7 +456,6 @@ def test_profile_replays_retrieval_across_cli_app_and_evaluation(
     path = tmp_path / "profile.json"
     cases = tmp_path / "cases.jsonl"
     output = tmp_path / "report.json"
-    single = tmp_path / "result.json"
     cases.write_text(
         json.dumps(
             {
@@ -446,49 +474,62 @@ def test_profile_replays_retrieval_across_cli_app_and_evaluation(
         embedding_model="test-model",
     )
     profile["retrieval"].update(chunk_limit=11, rerank_limit=7, hybrid_search=False)
-    profile["benchmark"].update(cases=str(cases), output=str(output))
+    profile["benchmark"].update(cases=str(cases), output=str(output), generate=generate)
+    profile["generation"] = {"model": "test-generator", "context_length": 4096}
     path.write_text(json.dumps(profile))
     monkeypatch.setenv("RAG_CONFIG", str(path))
     monkeypatch.setenv("RAG_RERANK_METADATA", "both")
     monkeypatch.setenv("RAG_RERANKER", "invalid")
     monkeypatch.setenv("RAG_RERANK_LIMIT", "invalid")
     monkeypatch.setenv("RAG_EMBEDDING_MODEL", "wrong-model")
+    monkeypatch.setenv("RAG_RETRIEVAL_ONLY", "0" if generate else "1")
+    caller = Mock(
+        return_value=json.dumps({"answer": "Check [E1]", "status": "answered"})
+    )
+    monkeypatch.setattr("rag_engine.serving.answers.call_ollama_llm", caller)
+    monkeypatch.setattr(
+        "rag_engine.serving.concurrency.backend.preload_ollama_model", Mock()
+    )
     build = index._parse_arguments(["--config", str(path)])
     assert (
         build.settings.retrieval.database_path == tmp_path
         and build.settings.retrieval.embedding_model == "test-model"
     )
     assert build.settings.index.max_chunk_tokens == 512
-    assert (
-        retrieve.main([question, "--config", str(path), "--output", str(single)]) == 0
-    )
-    assert deps.database.search.call_count == 1
-    service = asyncio.run(_load_service(_server_settings(), retrieval_only=True))
-    assert service.options.rerank_limit == 7
-    app = service.ask(question)
-    assert retrieve.main(["--config", str(path)]) == 0
+    route = "/api/v1/ask" if generate else "/api/v1/retrieve"
+    with TestClient(create_app()) as client:
+        response = client.post(route, json={"question": question})
+        assert response.status_code == 200
+    assert cli.main(["--config", str(path)]) == 0
     report = json.loads(output.read_text())
+    assert json.loads(capsys.readouterr().out) == report["summary"]
     assert report["settings"]["retrieval"]["rerank_metadata"] == "none"
     assert report["summary"]["mean_distinct_page_recall"] == 1
     assert report["summary"]["page_metrics"] == {
         name: {"mean": 1, "cases": 1}
         for name in ("Page@1", "Recall@3", "Recall@5", "MRR@10")
     }
-    assert report["results"][0]["application"]["evidence"] == app["evidence"]
-    assert (
-        json.loads(single.read_text())["results"][0]["chunk_id"]
-        == app["evidence"][0]["chunk_ids"][0]
-    )
-    assert deps.encoder_factory.call_count == 3
+    [row] = report["results"]
+    schema = QuestionResponse if generate else RetrieveResponse
+    assert schema.model_validate(row["application"]).model_dump() == response.json()
+    assert row["application"]["ranked_chunks"][0]["chunk_id"] == "manual-1"
+    if generate:
+        http_call, benchmark_call = caller.call_args_list
+        assert http_call == benchmark_call
+        assert http_call.kwargs["model"] == "test-generator"
+        assert http_call.kwargs["context_length"] == 4096
+        assert "private label" not in http_call.args[1]
+    else:
+        caller.assert_not_called()
+    assert deps.encoder_factory.call_count == 2
     assert all(c.args == ("test-model",) for c in deps.encoder_factory.call_args_list)
     assert all(c.kwargs["limit"] == 11 for c in deps.database.search.call_args_list)
-    assert [c.args[0] for c in deps.cross_encoder.predict.call_args_list] == [
-        [(query, deps.database.search.return_value[0].text)]
-        for query in (question, question, *WARMUP_QUERIES, question)
-    ]
+    pairs = [c.args[0] for c in deps.cross_encoder.predict.call_args_list]
+    assert pairs.count([(question, deps.database.search.return_value[0].text)]) == 2
+    assert all(pair[0][0] in (*WARMUP_QUERIES, question) for pair in pairs)
     with pytest.raises(FileExistsError):
-        retrieve.main(["--config", str(path)])
-    assert deps.encoder_factory.call_count == 3
+        cli.main(["--config", str(path)])
+    assert deps.encoder_factory.call_count == 2
 
 
 @pytest.mark.parametrize(
@@ -512,7 +553,6 @@ def test_invalid_profile_fails_before_runtime_load(tmp_path, changes):
 
 
 def test_profile_overrides_preserve_other_settings(tmp_path, monkeypatch):
-    from rag_engine.cli import answer, retrieve
     from rag_index import cli as index
 
     monkeypatch.setenv("RAG_RERANK_LIMIT", "invalid")
@@ -535,8 +575,8 @@ def test_profile_overrides_preserve_other_settings(tmp_path, monkeypatch):
         "--reranker",
         "none",
     ]
-    for command in (answer, retrieve):
-        args = command._parse_arguments(["Question?", *flags])
+    for mode in ("--generate", "--no-generate"):
+        args = cli._parse_arguments([*flags, mode])
         assert args.settings.retrieval.reranker == "none"
         assert args.settings.retrieval.dense_weight == 0
         assert args.settings.retrieval.rerank_metadata == "none"
@@ -570,8 +610,6 @@ def test_profile_overrides_preserve_other_settings(tmp_path, monkeypatch):
 
 
 def test_benchmark_saves_effective_overrides(runtime_dependencies, tmp_path):
-    from rag_engine.cli import retrieve
-
     cases = tmp_path / "cases.jsonl"
     cases.write_text(
         json.dumps(
@@ -604,7 +642,7 @@ def test_benchmark_saves_effective_overrides(runtime_dependencies, tmp_path):
         "--reranker",
         "none",
     ]
-    assert retrieve.main(flags) == 0
+    assert cli.main(flags) == 0
     report = json.loads(output.read_text())
     settings = report["settings"]
     assert settings["benchmark"]["k"] == 1
@@ -612,7 +650,7 @@ def test_benchmark_saves_effective_overrides(runtime_dependencies, tmp_path):
     assert settings["benchmark"]["cases"] == str(cases)
     assert settings["benchmark"]["output"] == str(output)
     assert settings["retrieval"]["hybrid_search"] is True
-    assert retrieve._parse_arguments(flags).settings.retrieval.rerank_limit == 7
+    assert cli._parse_arguments(flags).settings.retrieval.rerank_limit == 7
     assert set(settings) == {"retrieval", "benchmark"}
     assert (
         not {"rerank_limit", "cross_encoder_model", "rerank_metadata", "dense_weight"}
@@ -625,21 +663,142 @@ def test_benchmark_saves_effective_overrides(runtime_dependencies, tmp_path):
     assert json.loads(path.read_text()) == data
     runtime_dependencies.cross_encoder_factory.assert_not_called()
     with pytest.raises(FileExistsError):
-        retrieve.main(flags)
+        cli.main(flags)
     runtime_dependencies.encoder_factory.assert_called_once()
 
 
 def test_invalid_merged_profile_fails_before_loading(runtime_dependencies, capsys):
-    from rag_engine.cli import retrieve
-
     with pytest.raises(SystemExit):
-        retrieve.main(["--config", "configs/techmanualqa.json", "--rerank-limit", "0"])
+        cli.main(["--config", "configs/techmanualqa.json", "--rerank-limit", "0"])
     assert "rerank_limit" in capsys.readouterr().err
-    with pytest.raises(SystemExit):
-        retrieve.main(
-            ["question", "--config", "configs/linuxcnc.json", "--cases", "other.jsonl"]
-        )
     runtime_dependencies.encoder_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("generate", [False, True])
+def test_replay_exact_benchmark_case_before_sampling(
+    generate, runtime_dependencies, monkeypatch, tmp_path, capsys
+):
+    from rag_engine.serving.warmup import WARMUP_QUERIES
+
+    cases = tmp_path / "override.jsonl"
+    cases.write_text(
+        '{"id":"q1","question":"Skip me"}\n'
+        '{"id":"q10","question":"Selected?","answer":"private reference"}\n'
+    )
+    profile = json.loads(Path("configs/linuxcnc.json").read_text())
+    original = tmp_path / "full.json"
+    original.write_text("existing report")
+    profile["benchmark"].update(output=str(original), limit=1, seed=42)
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(profile))
+    output = tmp_path / "one.json"
+    caller = Mock(return_value='{"status":"answered","answer":"See [E1]."}')
+    monkeypatch.setattr("rag_engine.serving.answers.call_ollama_llm", caller)
+
+    flags = [
+        "--config",
+        str(path),
+        "--cases",
+        str(cases),
+        "--case-id",
+        "q10",
+        "--output",
+        str(output),
+    ]
+    if generate:
+        flags.append("--generate")
+    assert cli.main(flags) == 0
+    report = json.loads(output.read_text())
+    [row] = report["results"]
+    assert json.loads(capsys.readouterr().out) == row
+    assert row["id"] == "q10"
+    assert row["application"]["question"] == "Selected?"
+    assert row["application"]["evidence"][0]["id"] == "E1"
+    assert report["summary"]["cases"] == 1
+    assert report["settings"]["benchmark"]["case_id"] == "q10"
+    assert report["settings"]["benchmark"]["generate"] is generate
+    assert json.loads(path.read_text()) == profile
+    assert original.read_text() == "existing report"
+    questions = [
+        call.args[0] for call in runtime_dependencies.encoder.encode.call_args_list
+    ]
+    assert [q for q in questions if q not in WARMUP_QUERIES] == ["Selected?"]
+    if generate:
+        caller.assert_called_once()
+        assert "private reference" not in caller.call_args.args[1]
+        assert row["application"]["answer"] == "See [E1]."
+    else:
+        caller.assert_not_called()
+        assert row["application"]["answer"] is None
+        assert questions == [*WARMUP_QUERIES, "Selected?"]
+    with pytest.raises(FileExistsError):
+        cli.main(flags)
+    runtime_dependencies.encoder_factory.assert_called_once()
+
+
+def test_benchmark_case_id_accepts_assigned_line_numbers(tmp_path):
+    from rag_common.config import BenchmarkSettings
+    from rag_eval.benchmarks.run import load_cases
+
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text('{"question":"First?"}\n\n{"question":"Third?"}\n')
+    settings = BenchmarkSettings(
+        dataset="demo", cases=cases, output=tmp_path / "output.json", case_id="case-3"
+    )
+    assert load_cases(settings) == [{"id": "case-3", "question": "Third?"}]
+
+
+def test_unknown_benchmark_case_fails_before_model_load(runtime_dependencies, tmp_path):
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text('{"id":"q10","question":"Skip me"}\n')
+    output = tmp_path / "report.json"
+    for mode in ("--generate", "--no-generate"):
+        with pytest.raises(ValueError, match="Unknown benchmark case ID 'q1'"):
+            cli.main(
+                [
+                    "--config",
+                    "configs/linuxcnc.json",
+                    mode,
+                    "--cases",
+                    str(cases),
+                    "--output",
+                    str(output),
+                    "--case-id",
+                    "q1",
+                ]
+            )
+    runtime_dependencies.database_factory.assert_not_called()
+    assert not output.exists()
+
+
+def test_case_id_rejects_conflicting_selectors_and_judging_profiles():
+    flags = ["--config", "configs/linuxcnc.json", "--case-id", "q1"]
+    with pytest.raises(SystemExit):
+        cli._parse_arguments([*flags, "--case-limit", "1"])
+    with pytest.raises(SystemExit):
+        cli._parse_arguments([*flags, "--case-ids", "q2"])
+    with pytest.raises(SystemExit):
+        cli._parse_arguments(["--config", "configs/evaluation.json", "--case-id", "q1"])
+
+
+@pytest.mark.parametrize(
+    "profile,removed",
+    [
+        ("linuxcnc", "Question?"),
+        ("evaluation", "Question?"),
+        ("evaluation", "--fresh"),
+    ],
+)
+def test_batch_command_rejects_single_query_arguments(
+    profile, removed, monkeypatch, capsys
+):
+    load = Mock(side_effect=AssertionError("unexpected model load"))
+    monkeypatch.setattr(RagRuntime, "load", load)
+    with pytest.raises(SystemExit) as error:
+        cli.main(["--config", f"configs/{profile}.json", removed])
+    assert error.value.code == 2
+    assert removed in capsys.readouterr().err
+    load.assert_not_called()
 
 
 def test_distinct_page_metrics_ignore_duplicates_and_unlabelled_cases():
@@ -669,56 +828,93 @@ def test_distinct_page_metrics_ignore_duplicates_and_unlabelled_cases():
     assert scores["MRR@10"]["mean"] == 0.25
 
 
-def test_batch_never_starts_generation_even_with_output_override(tmp_path, monkeypatch):
-    from rag_engine.cli import retrieve
-
-    monkeypatch.setattr(
-        RagRuntime, "load", Mock(side_effect=AssertionError("unexpected model load"))
-    )
+def test_no_generate_disables_profile_generation_and_cosine(
+    runtime_dependencies, tmp_path, monkeypatch
+):
+    caller = Mock(side_effect=AssertionError("unexpected generation"))
+    monkeypatch.setattr("rag_engine.serving.answers.call_ollama_llm", caller)
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text(json.dumps({"id": "q1", "question": "Selected?"}))
     data = json.loads(Path("configs/linuxcnc.json").read_text())
-    data["benchmark"]["generate"] = True
+    data["benchmark"].update(
+        cases=str(cases), generate=True, cosine=True, case_id="missing"
+    )
     path = tmp_path / "profile.json"
     path.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match="answer CLI"):
-        retrieve.main(["--config", str(path)])
-    with pytest.raises(ValueError, match="answer CLI"):
-        retrieve.main(["--config", str(path), "--output", "override.json"])
-    monkeypatch.delenv("RAG_CONFIG", raising=False)
-    with pytest.raises(SystemExit):
-        retrieve.main([])
+    output = tmp_path / "report.json"
+    assert (
+        cli.main(
+            [
+                "--config",
+                str(path),
+                "--no-generate",
+                "--case-limit",
+                "1",
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    report = json.loads(output.read_text())
+    settings = report["settings"]["benchmark"]
+    assert settings["generate"] is False
+    assert settings["cosine"] is False
+    assert settings["case_id"] is None
+    assert report["results"][0]["id"] == "q1"
+    assert json.loads(path.read_text()) == data
+    caller.assert_not_called()
 
 
-@pytest.mark.parametrize("command", ["index", "retrieve", "answer"])
+@pytest.mark.parametrize(
+    "profile,flags",
+    [
+        ("linuxcnc", ["--input-results", "saved.json"]),
+        ("linuxcnc", ["--generate", "--concurrent-requests", "2"]),
+        ("evaluation", ["--output", "report.json"]),
+        ("evaluation", ["--generate"]),
+        ("evaluation", ["--seed", "0"]),
+        ("default", []),
+    ],
+)
+def test_eval_rejects_incompatible_profile_options(
+    profile, flags, runtime_dependencies
+):
+    with pytest.raises(SystemExit) as error:
+        cli.main(["--config", f"configs/{profile}.json", *flags])
+    assert error.value.code == 2
+    runtime_dependencies.database_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("command", ["index", "eval"])
 def test_cli_requires_selected_file(command, monkeypatch, tmp_path, capsys):
-    from rag_engine.cli import answer, retrieve
     from rag_index import cli as index
 
-    module = {"index": index, "retrieve": retrieve, "answer": answer}[command]
-    argv = [] if command == "index" else ["Question?"]
+    module = index if command == "index" else cli
     monkeypatch.delenv("RAG_CONFIG", raising=False)
     with pytest.raises(SystemExit) as error:
-        module._parse_arguments([*argv, "--reranker", "none"])
+        module._parse_arguments(["--reranker", "none"])
     assert error.value.code == 2
     assert "--config" in capsys.readouterr().err
     path = tmp_path / "custom.json"
-    data = json.loads(Path("configs/default.json").read_text())
+    data = json.loads(Path("configs/techmanualqa.json").read_text())
     data["retrieval"]["chunk_limit"] = 42
-    data["generation"]["context_length"] = 4096
+    data["generation"] = {"context_length": 4096}
     data["index"]["max_chunk_tokens"] = 256
     path.write_text(json.dumps(data))
     monkeypatch.setenv("RAG_CONFIG", str(path))
-    selected = module._parse_arguments(argv)
+    selected = module._parse_arguments([])
     assert selected.settings.retrieval.chunk_limit == 42
     assert selected.settings.generation.context_length == 4096
     assert selected.settings.index.max_chunk_tokens == 256
     explicit = module._parse_arguments(
-        [*argv, "--config", "configs/default.json", "--reranker", "none"]
+        ["--config", "configs/techmanualqa.json", "--reranker", "none"]
     )
     assert explicit.settings.retrieval.chunk_limit == 50
     assert explicit.settings.retrieval.reranker == "none"
     monkeypatch.setenv("RAG_CONFIG", str(tmp_path / "missing.json"))
     with pytest.raises(SystemExit):
-        module._parse_arguments(argv)
+        module._parse_arguments([])
     assert "missing.json" in capsys.readouterr().err
 
 
@@ -726,28 +922,30 @@ def test_cli_requires_selected_file(command, monkeypatch, tmp_path, capsys):
     "path", sorted(Path("configs").glob("*.json")), ids=lambda p: p.name
 )
 def test_bundled_files_use_shared_settings(path, monkeypatch):
-    from rag_engine.cli import answer
     from rag_engine.serving.concurrency.backend import _server_settings
 
     monkeypatch.setenv("RAG_CONFIG", str(path))
     monkeypatch.setenv("OLLAMA_MODEL", "ignored")
     monkeypatch.setenv("RAG_GENERATION_CONTEXT_LENGTH", "invalid")
-    settings = answer._parse_arguments(["question"]).settings
-    assert settings == _server_settings()
+    settings = _server_settings()
+    if settings.benchmark or settings.evaluation:
+        assert cli._parse_arguments([]).settings == settings
+    else:
+        from rag_index import cli as index
+
+        assert index._parse_arguments([]).settings == settings
     assert settings.generation.model != "ignored"
     if path.name.startswith("evaluation"):
         assert settings.evaluation.cases == Path("examples/questions.jsonl")
 
 
 def test_benchmark_uses_shared_generation_window(tmp_path):
-    from rag_engine.cli import answer
-
     data = json.loads(Path("configs/linuxcnc.json").read_text())
     data["benchmark"]["generate"] = True
     data["generation"] = {"context_length": 2048, "model": "local-model"}
     path = tmp_path / "benchmark.json"
     path.write_text(json.dumps(data))
-    settings = answer._parse_arguments(
+    settings = cli._parse_arguments(
         ["--config", str(path), "--context-length", "4096"]
     ).settings
     assert settings.benchmark.generate
@@ -755,14 +953,9 @@ def test_benchmark_uses_shared_generation_window(tmp_path):
     assert settings.generation.model == "local-model"
 
 
-@pytest.mark.parametrize("args", [[], ["Question?"]])
-def test_cli_rejects_removed_reranker(args):
-    from rag_engine.cli import retrieve
-
+def test_cli_rejects_removed_reranker():
     with pytest.raises(SystemExit):
-        retrieve._parse_arguments(
-            [*args, "--config", "configs/linuxcnc.json", "--reranker", "llm"]
-        )
+        cli._parse_arguments(["--config", "configs/linuxcnc.json", "--reranker", "llm"])
 
 
 @pytest.mark.parametrize(
@@ -854,7 +1047,6 @@ def test_bundled_benchmarks_expose_all_controls(dataset):
 
 
 def test_benchmark_warmup_is_untimed_and_unscored(runtime_dependencies, tmp_path):
-    from rag_engine.cli import retrieve
     from rag_engine.serving.warmup import WARMUP_QUERIES
 
     cases = tmp_path / "cases.jsonl"
@@ -868,7 +1060,7 @@ def test_benchmark_warmup_is_untimed_and_unscored(runtime_dependencies, tmp_path
         cases=str(cases), output=str(output), concurrent_requests=2
     )
     path.write_text(json.dumps(data))
-    assert retrieve.main(["--config", str(path)]) == 0
+    assert cli.main(["--config", str(path)]) == 0
     expected = len(WARMUP_QUERIES)
     calls = runtime_dependencies.encoder.encode.call_args_list
     assert tuple(call.args[0] for call in calls[:expected]) == WARMUP_QUERIES

@@ -15,7 +15,7 @@ CMD ["python", "-m", "pytest", "-q"]
 
 FROM base AS runtime_cli
 COPY . /app
-CMD ["python", "-m", "rag_engine.cli.retrieve", "--help"]
+CMD ["python", "-m", "rag_eval", "--help"]
 
 # The final stage is the default for a plain docker build: serve the HTTP app.
 FROM base AS runtime

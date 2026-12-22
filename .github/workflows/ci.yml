@@ -83,7 +83,7 @@ jobs:
 
       - name: Check CLI entry points
         run: |
-          for module in rag_index rag_index.ingestion rag_engine.cli.retrieve rag_engine.cli.answer; do
+          for module in rag_index rag_index.ingestion rag_eval; do
             docker run --rm --network none local-rag:cli-ci python -m "$module" --help
           done
 

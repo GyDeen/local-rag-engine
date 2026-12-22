@@ -7,7 +7,6 @@ import statistics
 from collections.abc import Callable
 from functools import partial
 from math import ceil
-from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING
 
@@ -31,8 +30,7 @@ if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
 
-def _cases(path: Path, limit: int | None, seed: int) -> list[dict]:
-    cases = load_question_cases(path)
+def _sample_cases(cases: list[dict], limit: int | None, seed: int) -> list[dict]:
     if limit is None or limit >= len(cases):
         return cases
     rng = random.Random(seed)
@@ -142,10 +140,15 @@ def load_cases(args: BenchmarkSettings) -> list[dict]:
     """Validate file inputs before models are loaded."""
     if args.output.exists():
         raise FileExistsError(f"Output already exists: {args.output}")
-    cases = _cases(args.cases, args.limit, args.seed)
+    cases = load_question_cases(args.cases)
     if not cases:
         raise ValueError("No evaluation cases found")
-    return cases
+    if args.case_id is not None:
+        for case in cases:
+            if case["id"] == args.case_id:
+                return [case]
+        raise ValueError(f"Unknown benchmark case ID {args.case_id!r} in {args.cases}")
+    return _sample_cases(cases, args.limit, args.seed)
 
 
 def _benchmark_settings(profile: Settings) -> dict:

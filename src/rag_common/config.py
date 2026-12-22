@@ -143,6 +143,7 @@ class BenchmarkSettings(BaseModel):
     ] = ()
     seed: int = 42
     limit: PositiveInt | None = None
+    case_id: str | None = Field(default=None, pattern=r"\S")
     retrieval_workers: PositiveInt = 1
     concurrent_requests: PositiveInt = 1
     pack_prompt: bool = False
