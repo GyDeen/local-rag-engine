@@ -10,9 +10,7 @@ The runner assigns a case ID when omitted and reports coverage for labelled case
 
 Current timings cover the benchmark runner's retrieval pool. Its queue capacity
 depends on client concurrency, and generation bypasses the HTTP worker pools.
-Use these figures for comparisons within the same runner and workload. The
-[service refactor plan](rag-service-refactor.md) describes how HTTP and
-benchmarks will share execution policy.
+Use these figures for comparisons within the same runner and workload.
 
 ## Acquire raw documents and labels
 
@@ -323,8 +321,8 @@ additional documents and questions held out from implementation choices.
 
 ## Retrieval through the shared application
 
-The [local data guide](../data/README.md) maps each report to its normalized
-documents, index, and labels.
+The [benchmark profiles](../configs/) specify the document, index, case and
+report paths for current runs.
 
 The TechQA run covered all 910 rows in NVIDIA's release, including 300 marked
 unanswerable. The LinuxCNC run covered all 10 locally authored questions across
