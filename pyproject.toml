@@ -8,7 +8,7 @@ src = ["src"]
 select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["rag_engine", "rag_eval"]
+known-first-party = ["rag_common", "rag_engine", "rag_eval", "rag_index", "rag_storage"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

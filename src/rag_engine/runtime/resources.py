@@ -4,12 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rag_engine.engine.rerank.base import RerankStrategy
-from rag_engine.engine.rerank.factory import create_rerank_strategy
-from rag_engine.engine.vector_store.backends import open_database
-from rag_engine.engine.vector_store.base import ChunkSearch
-from rag_engine.logging_config import log_operation
-from rag_engine.settings import (
+from rag_common.logging_config import log_operation
+from rag_common.settings import (
     DEFAULT_COLLECTION_NAME,
     DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_DATABASE_BACKEND,
@@ -22,6 +18,10 @@ from rag_engine.settings import (
     RERANKERS,
     RerankMetadata,
 )
+from rag_engine.engine.rerank.base import RerankStrategy
+from rag_engine.engine.rerank.factory import create_rerank_strategy
+from rag_storage.backends import open_database
+from rag_storage.base import ChunkSearch
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -78,6 +78,7 @@ class RagRuntime:
             backend=database_backend,
             database_path=database_path,
             collection_name=collection,
+            expected_embedding_model=embedding_model,
         )
         from sentence_transformers import SentenceTransformer
 

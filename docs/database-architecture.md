@@ -12,11 +12,41 @@ Keep the current Chroma and SQLite implementation for the retrieval experiment. 
 | `ChromaDatabaseAdapter` | Owns the Chroma collection and coordinates the SQLite sidecar. Chroma holds the full chunk records, embeddings, and metadata. |
 | `LexicalIndex` | Searches chunk text with SQLite FTS5 and BM25. It takes text and an optional set of allowed chunk IDs and returns ranked IDs. |
 
-During indexing, the Chroma adapter writes the chunk records and updates the persistent FTS5 file for the collection. The sidecar uses a dirty marker to track interrupted paired writes. An older collection without a sidecar or a collection with a dirty sidecar can serve lexical search from Chroma's stored text via the in-memory fallback. The next chunk write fills or repairs the persistent index.
+During indexing, the Chroma adapter writes the chunk records and updates the persistent FTS5 file for the collection. The sidecar uses a dirty marker to track interrupted paired writes. A dirty sidecar can serve lexical search from Chroma's stored text via the in-memory fallback. The next chunk write repairs the persistent index. A missing sidecar prevents hybrid search.
+
+## Chunk storage (schema 2)
+
+A [Chunk](../src/rag_storage/models.py) carries its ID, embedding, plain text, token count, typed provenance and user attributes. Provenance identifies the Markdown document, section, path and offsets, plus the original source and page when available. A tag list is an attribute such as `tags: ["power", "repair"]`.
+
+Only the [Chroma adapter](../src/rag_storage/chroma.py) knows the physical field names.
+
+| Chunk data | Chroma representation |
+| --- | --- |
+| ID, embedding and text | Native ID, embedding and document |
+| Token count and provenance | Flat metadata keys such as `rag_token_count` and `rag_section` |
+| User attributes | Flat metadata keys such as `attr_product` and `attr_tags` |
+
+The two prefixes keep an attribute named `section` independent of the Markdown section. Public filters and CLI output keep their unprefixed names.
+
+All inserts and replacements go through `upsert_chunks()`. Chroma merges metadata on native upsert, so the adapter looks up IDs only, deletes matching records and adds the entire batch under one lock. Both public operations share `_write_transaction()`. The private `_delete_chunks()` and `_insert_chunks()` methods write to Chroma and stage the corresponding FTS5 changes by ID. For a replacement, the new text supersedes the pending deletion before SQLite commits. The two Chroma writes are not atomic. If insertion fails after deletion, retry the batch or resume the interrupted index build. The FTS5 recovery path reads plain document text directly. Neither the embedding input nor the BM25 body includes extra attributes.
+
+Schema 1 stored a JSON object in each document. Opening, syncing or resuming that format requires a fresh build in a new collection. The lifecycle and ingestion manifests remain JSON files.
+
+## Offline lifecycle
+
+[The index CLI](../SETUP.md#resume-or-update-an-offline-index) owns offline writes. One file lock per database directory serializes writers. A JSON manifest per Chroma collection tracks the document fingerprints, chunk counts and effective build settings. The separate ingestion manifest describes source provenance.
+
+The indexer atomically publishes `BUILDING` before changing records. For replacements it first deletes all previous chunk IDs for each affected document, then clears the pending deletion list in the manifest. A crash before that checkpoint can repeat the deletes safely. This avoids leaving stale metadata and trailing chunks after a document shrinks.
+
+Embedding proceeds sequentially in batches of 128. The checkpoint advances only after both Chroma and FTS5 accept the batch. The two stores and the JSON file do not share a transaction. If the process dies between writes, resume replays the uncommitted batch with deterministic IDs and the lexical dirty marker triggers repair. Resume checks source fingerprints, settings and the ordered chunk plan before writing.
+
+Publication requires the planned IDs to match Chroma and the FTS5 rows, a clean lexical marker and a final check of the input fingerprints. Only `READY` collections can open for retrieval. The normal opener checks collection identity and count, and the runtime supplies the expected embedding model. Readers must reopen after sync. Raw adapter writes bypass these lifecycle guarantees and are reserved for storage internals and tests.
+
+## Retrieval
 
 During hybrid retrieval, the adapter searches both indexes, fuses the rankings with reciprocal rank fusion, and loads lexical-only hits from Chroma by chunk ID. Disabling hybrid search skips the lexical query. The current build still maintains both indexes.
 
-See [the adapter and dispatch code](../src/rag_engine/engine/vector_store/base.py), [the backend registry](../src/rag_engine/engine/vector_store/backends.py), and [the Chroma implementation](../src/rag_engine/engine/vector_store/Chroma_API.py).
+See [the adapter and dispatch code](../src/rag_storage/base.py), [the backend registry](../src/rag_storage/backends.py), and [the Chroma implementation](../src/rag_storage/chroma.py).
 
 ## Why it differs from the original
 

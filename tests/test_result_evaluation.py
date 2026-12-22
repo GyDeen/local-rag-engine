@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from rag_engine.runtime.config import EvaluationSettings
+from rag_common.config import EvaluationSettings
 from rag_eval.cosine.metrics import ordered_item_matches
 from rag_eval.cosine.result_evaluation import (
     evaluate_output_files,

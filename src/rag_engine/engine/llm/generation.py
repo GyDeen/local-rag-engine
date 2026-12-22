@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from typing import Any
 
+from rag_common.exceptions import GenerationError
+from rag_common.logging_config import log_operation
 from rag_engine.engine.llm.answer_validation import (
     extract_json_object,
     validate_llm_answer,
@@ -11,8 +13,6 @@ from rag_engine.engine.llm.evidence import UNKNOWN, build_doc_refs, normalise_ch
 from rag_engine.engine.llm.prompts import SYSTEM_PROMPT, build_user_prompt
 from rag_engine.engine.retrieve.evidence import to_stored
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
-from rag_engine.exceptions import GenerationError
-from rag_engine.logging_config import log_operation
 
 
 def build_unknown_answer(reason: str = "") -> dict[str, Any]:

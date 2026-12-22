@@ -13,11 +13,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from rag_common.exceptions import RetrievalError
 from rag_engine.engine.llm import llm_callers
 from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
-from rag_engine.exceptions import RetrievalError
 from rag_engine.runtime import RagRuntime, RagService, RetrievalSettings
 from rag_engine.runtime.service import question_result
 from rag_engine.serving import answers as question_answers
@@ -33,6 +32,7 @@ from rag_engine.serving.concurrency import (
 from rag_engine.serving.concurrency import backend as backend_module
 from rag_engine.serving.models import RetrieveResponse
 from rag_engine.serving.warmup import WARMUP_QUERIES
+from rag_storage.models import Chunk, Provenance
 
 HTTP_ENV = {"versions": {"core": "1.11.0"}, "locale": "en-US"}
 
@@ -147,7 +147,7 @@ def test_http_retrieval_runs_four_workers_and_rejects_overflow(
 def test_retrieval_response_keeps_text_and_source_id(runtime_service):
     runtime, _ = runtime_service
     chunk = runtime.database.search(query=[0])[0]
-    chunk.metadata["source_pages"] = [3, 4]
+    chunk.provenance.source_pages = [3, 4]
     candidate = Evidence(chunk, chunk.text)
     result = RetrieveResponse.model_validate(
         question_result(
@@ -420,15 +420,16 @@ def runtime_service():
         text = f"Documented procedure for {code}. " * 12
         chunks[index] = Chunk(
             chunk_id=f"{code}-1",
-            document_id=f"{code}.md",
-            source_path=[f"{code}.md"],
-            section="Recovery",
             embedding=[],
-            start_offset=0,
-            end_offset=len(text),
-            metadata={},
             text=text,
             token_count=len(text.split()) + 2,
+            provenance=Provenance(
+                document_id=f"{code}.md",
+                source_path=[f"{code}.md"],
+                section="Recovery",
+                start_offset=0,
+                end_offset=len(text),
+            ),
         )
     embedder = Mock()
     embedder.encode.side_effect = lambda query, **kwargs: SimpleNamespace(
@@ -887,7 +888,7 @@ def test_ollama_preload_and_queries_keep_the_model_but_not_chat_history(monkeypa
 def test_request_id_reaches_retrieval_and_generation_workers(
     runtime_service, monkeypatch
 ):
-    from rag_engine.logging_config import request_id
+    from rag_common.logging_config import request_id
 
     runtime, options = runtime_service
     observed = []

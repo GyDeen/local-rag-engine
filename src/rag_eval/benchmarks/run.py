@@ -11,8 +11,8 @@ from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING
 
-from rag_engine.exceptions import GenerationError
-from rag_engine.runtime.config import BenchmarkSettings, Settings
+from rag_common.config import BenchmarkSettings, Settings
+from rag_common.exceptions import GenerationError
 from rag_engine.serving.concurrency.retrieval import (
     ConcurrencyRetrievalConfig,
     RetrievalPool,

@@ -64,7 +64,7 @@ The 160 answerable DEV cases have article labels. The other 150 test abstention.
 Training questions are excluded.
 
 ```bash
-python -m rag_engine.cli.ingest data/raw/benchmarks/techqa/documents \
+python -m rag_index.ingestion data/raw/benchmarks/techqa/documents \
   --output data/processed/general-ingestion/techqa \
   --sources data/raw/benchmarks/techqa/sources.json
 python -m rag_eval.benchmarks.prepare techqa-dev
@@ -93,7 +93,7 @@ After acquiring LinuxCNC, ingest its source documents once into a fresh director
 ```bash
 export PYTHONPATH=src
 raw=data/raw/benchmarks/linuxcnc
-python -m rag_engine.cli.ingest "$raw/documents" \
+python -m rag_index.ingestion "$raw/documents" \
   --output data/processed/general-ingestion/linuxcnc --sources "$raw/sources.json"
 ```
 
@@ -102,7 +102,7 @@ creates or replaces an index.
 
 ```bash
 profile=configs/linuxcnc.json
-python -m rag_engine.cli.index --config "$profile"
+python -m rag_index --config "$profile"
 python -m rag_engine.cli.retrieve --config "$profile"
 ```
 

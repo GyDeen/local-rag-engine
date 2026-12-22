@@ -2,21 +2,16 @@ from dataclasses import replace
 
 from rag_engine.engine.llm.context import answer_reserve, prompt_fits
 from rag_engine.engine.retrieve.locality import expand_local
-from rag_engine.engine.vector_store.database_metadata_model import Chunk, SearchFilters
+from rag_storage.models import Chunk, Provenance, SearchFilters
 
 
 def chunk(index, text, start):
     return Chunk(
         f"manual#{index}",
         [],
-        "manual",
-        ["manual"],
-        f"section {index}",
-        start,
-        start + len(text),
-        {},
         text,
         len(text),
+        Provenance("manual", ["manual"], f"section {index}", start, start + len(text)),
     )
 
 
@@ -35,11 +30,13 @@ def test_index_neighbors_outside_shortlist_overlap():
 def test_boundaries_do_not_cross_missing_filtered_or_foreign_chunks():
     chunks = [chunk(i, str(i), i) for i in range(6)]
     for c in chunks:
-        c.metadata["version"] = ["v1"]
+        c.attributes["version"] = ["v1"]
     anchor = chunks[2]
     for boundary in (
-        replace(chunks[1], metadata={"version": "v2"}),
-        replace(chunks[1], document_id="foreign"),
+        replace(chunks[1], attributes={"version": "v2"}),
+        replace(
+            chunks[1], provenance=replace(chunks[1].provenance, document_id="foreign")
+        ),
         None,
     ):
         neighbors = [c for c in chunks if c not in (chunks[1], chunks[4])]
@@ -78,7 +75,7 @@ def test_generation_selects_reranked_anchor_and_fetches_unretrieved_neighbors(tm
     from unittest.mock import Mock
 
     from rag_engine.engine.retrieve.pipeline import retrieve_evidence
-    from rag_engine.engine.vector_store.base import ChunkStore
+    from rag_storage.base import ChunkStore
 
     chunks = [chunk(i, str(i), i) for i in range(4)]
     database = Mock(spec=ChunkStore)
@@ -109,7 +106,7 @@ def test_three_anchors_preserve_repeat_pages_before_neighbours():
 
     chunks = [chunk(i, str(i), i) for i in range(9)]
     for c in chunks:
-        c.metadata["source_pages"] = [1 if c.start_offset < 6 else 2]
+        c.provenance.source_pages = [1 if c.provenance.start_offset < 6 else 2]
     db = Mock(spec=["search", "get_chunk_by_id"])
     db.search.return_value = [chunks[i] for i in (4, 1, 7, 8)]
     db.get_chunk_by_id.side_effect = {c.chunk_id: c for c in chunks}.get

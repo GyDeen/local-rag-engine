@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -14,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from rag_engine.settings import (
+from rag_common.settings import (
     DEFAULT_COLLECTION_NAME,
     DEFAULT_CONTEXT_LENGTH,
     DEFAULT_CROSS_ENCODER_MODEL,
@@ -34,11 +34,6 @@ from rag_engine.settings import (
     Reranker,
     RerankMetadata,
 )
-
-from .resources import RagRuntime
-
-if TYPE_CHECKING:
-    from .service import RagService
 
 RESOURCE_FIELDS = frozenset(
     {
@@ -179,12 +174,6 @@ class Settings(BaseModel):
         if self.benchmark is not None and self.evaluation is not None:
             raise ValueError("Choose either benchmark or evaluation")
         return self
-
-    def build_service(self) -> "RagService":
-        from .service import RagService
-
-        runtime = RagRuntime.load(**self.retrieval.model_dump(include=RESOURCE_FIELDS))
-        return RagService(runtime, self.retrieval)
 
 
 def load_config(path: Path, overrides: dict[str, dict] | None = None) -> Settings:

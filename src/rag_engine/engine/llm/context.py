@@ -4,8 +4,8 @@ import os
 from collections.abc import Callable
 from functools import lru_cache
 
+from rag_common.settings import PROJECT_ROOT
 from rag_engine.engine.llm.llm_callers import _without_thinking
-from rag_engine.settings import PROJECT_ROOT
 
 
 def answer_reserve(context_length: int) -> int:

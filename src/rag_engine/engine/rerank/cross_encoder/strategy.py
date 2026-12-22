@@ -3,12 +3,9 @@ from collections.abc import Sequence
 from sentence_transformers import CrossEncoder
 from torch.nn import Sigmoid
 
-from rag_engine.engine.rerank.base import RerankStrategy
-from rag_engine.engine.rerank.candidate import RerankCandidate
-from rag_engine.engine.rerank.metadata import scoring_passage
-from rag_engine.exceptions import RerankingError
-from rag_engine.logging_config import log_operation
-from rag_engine.settings import (
+from rag_common.exceptions import RerankingError
+from rag_common.logging_config import log_operation
+from rag_common.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_DENSE_WEIGHT,
     DEFAULT_RERANK_METADATA,
@@ -16,6 +13,9 @@ from rag_engine.settings import (
     RerankMetadata,
     validate_dense_weight,
 )
+from rag_engine.engine.rerank.base import RerankStrategy
+from rag_engine.engine.rerank.candidate import RerankCandidate
+from rag_engine.engine.rerank.metadata import scoring_passage
 
 
 class CrossEncoderReranker(RerankStrategy):

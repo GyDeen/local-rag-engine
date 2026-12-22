@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
+from rag_storage.models import Chunk
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,19 +16,25 @@ class Evidence:
         return self.text != self.chunk.text
 
 
-def to_stored(evidence: Evidence) -> dict[str, Any]:
-    """Keep indexed provenance when rendering a shorter passage."""
-    chunk = evidence.chunk
+def describe_chunk(chunk: Chunk) -> dict[str, Any]:
+    """Public chunk fields shared by ranked results and rendered evidence."""
     return {
         "chunk_id": chunk.chunk_id,
-        "document_id": chunk.document_id,
-        "source_path": chunk.source_path,
-        "section": chunk.section,
-        "start_offset": chunk.start_offset,
-        "end_offset": chunk.end_offset,
-        "metadata": chunk.metadata,
+        "document_id": chunk.provenance.document_id,
+        "source_path": chunk.provenance.source_path,
+        "section": chunk.provenance.section,
+        "start_offset": chunk.provenance.start_offset,
+        "end_offset": chunk.provenance.end_offset,
+        "metadata": chunk.filter_fields(),
         "token_count": chunk.token_count,
+    }
+
+
+def to_stored(evidence: Evidence) -> dict[str, Any]:
+    """Keep indexed provenance when rendering a shorter passage."""
+    return {
+        **describe_chunk(evidence.chunk),
         "text": evidence.text,
         "truncated": evidence.truncated,
-        "chunk_ids": [chunk.chunk_id],
+        "chunk_ids": [evidence.chunk.chunk_id],
     }

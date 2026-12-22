@@ -2,18 +2,19 @@ import argparse
 import json
 from pathlib import Path
 
-from rag_engine.cli.errors import run_cli
-from rag_engine.cli.model_arguments import (
+from rag_common.errors import run_cli
+from rag_common.logging_config import configure_logging
+from rag_common.model_arguments import (
     add_config_argument,
     add_model_arguments,
     add_retrieval_arguments,
     resolve_arguments,
 )
-from rag_engine.engine.vector_store.backends import (
+from rag_engine.engine.retrieve.evidence import describe_chunk
+from rag_engine.runtime.service import build_service
+from rag_storage.backends import (
     available_database_backends,
 )
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
-from rag_engine.logging_config import configure_logging
 
 
 def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -78,21 +79,6 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     return resolve_arguments(parser, args)
 
 
-def _chunk_to_evaluation_result(chunk: Chunk) -> dict[str, object]:
-    """Serialize one retrieved chunk without its vector or indexed text."""
-
-    return {
-        "chunk_id": chunk.chunk_id,
-        "document_id": chunk.document_id,
-        "source_path": chunk.source_path,
-        "section": chunk.section,
-        "start_offset": chunk.start_offset,
-        "end_offset": chunk.end_offset,
-        "token_count": chunk.token_count,
-        "metadata": chunk.metadata,
-    }
-
-
 def main(argv: list[str] | None = None) -> int:
     """Assemble dependencies and run one retrieval request."""
 
@@ -102,13 +88,12 @@ def main(argv: list[str] | None = None) -> int:
         from rag_engine.cli.batch import retrieve_batch
 
         return retrieve_batch(arguments)
-    service = arguments.settings.build_service()
+    service = build_service(arguments.settings)
     retrieval = service.retrieve_question(arguments.question)
     output = {
         "question": arguments.question,
         "results": [
-            _chunk_to_evaluation_result(candidate.chunk)
-            for candidate in retrieval.evidence
+            describe_chunk(candidate.chunk) for candidate in retrieval.evidence
         ],
     }
     arguments.output = arguments.output or Path("output/retrieval_results.json")

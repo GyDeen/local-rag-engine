@@ -5,14 +5,14 @@ import os
 from collections.abc import Iterable
 from pathlib import Path
 
-from rag_engine.runtime.config import (
+from rag_common.config import (
     BenchmarkSettings,
     GenerationSettings,
     IndexSettings,
     RetrievalSettings,
     load_config,
 )
-from rag_engine.settings import RERANK_METADATA_MODES, RERANKERS
+from rag_common.settings import RERANK_METADATA_MODES, RERANKERS
 
 
 def add_config_argument(parser: argparse.ArgumentParser) -> None:

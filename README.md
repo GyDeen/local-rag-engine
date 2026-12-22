@@ -29,6 +29,7 @@ See [selected runs and published baselines](docs/benchmark-results/README.md).
   The index preserves source references, including PDF page numbers when available.
 - **Structure-aware indexing** with token budgets for Markdown chunks and
   document metadata filters for searches such as product or revision.
+- **[Resumable offline indexing](SETUP.md#resume-or-update-an-offline-index)** with batch checkpoints, document replacement and explicit pruning.
 - **Hybrid evidence retrieval** combining BM25 keyword search and dense vector
   search. An optional cross-encoder reranks the shortlist.
 - **Cited answers** through Ollama, including questions with optional alarm
@@ -66,11 +67,14 @@ flowchart TD
 
 | Component | Responsibility |
 | --- | --- |
-| [Ingestion](src/rag_engine/ingestion/) | Converts source documents into Markdown with provenance. |
-| [Engine](src/rag_engine/engine/) | Builds the index and runs query preparation, retrieval, ranking, and evidence selection. |
+| [Ingestion](src/rag_index/ingestion/) | Converts source documents into Markdown with provenance. |
+| [Indexing](src/rag_index/README.md) | Builds, resumes and updates document indexes offline. |
+| [Storage](src/rag_storage/) | Shares the manifest format, chunk models and Chroma and SQLite adapters between writers and readers. |
+| [Common](src/rag_common/) | Provides configuration, logging and errors across packages. |
+| [Engine](src/rag_engine/engine/) | Prepares queries, ranks results, selects evidence and generates answers. |
 | [Runtime](src/rag_engine/runtime/) | Loads and shares retrieval resources across requests. |
 | [HTTP service](src/rag_engine/serving/) | Serves evidence and optional cited answers through FastAPI. |
-| [CLI](src/rag_engine/cli/) | Runs ingestion, indexing, and local queries. |
+| [CLI](src/rag_engine/cli/) | Runs local retrieval and answer generation. |
 | [Evaluation](src/rag_eval/) | Exercises the application and scores results against reference labels. |
 
 See the [database architecture note](docs/database-architecture.md) for the adapter design, its trade-offs, and the options for switching storage backends.

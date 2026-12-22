@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from rag_engine.engine.rerank.base import RerankStrategy
-from rag_engine.settings import (
+from rag_common.settings import (
     DEFAULT_CROSS_ENCODER_MODEL,
     DEFAULT_DENSE_WEIGHT,
     DEFAULT_RERANK_METADATA,
     RERANKERS,
     RerankMetadata,
 )
+from rag_engine.engine.rerank.base import RerankStrategy
 
 
 def create_rerank_strategy(

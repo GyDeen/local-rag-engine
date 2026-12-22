@@ -9,8 +9,8 @@ import pytest
 from rag_engine.cli import answer as answer_alarm
 from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.pipeline import RetrievalResult
-from rag_engine.engine.vector_store.database_metadata_model import Chunk
 from rag_engine.runtime import resources, service
+from rag_storage.models import Chunk, Provenance
 
 
 def test_cli_reuses_answer_and_invalidates_changed_inputs(
@@ -25,14 +25,15 @@ def test_cli_reuses_answer_and_invalidates_changed_inputs(
     chunk = Chunk(
         chunk_id="stored-1",
         embedding=[],
-        document_id="manual",
-        source_path=["guide", "manual.md"],
-        section="Reset",
-        start_offset=0,
-        end_offset=16,
         text="Reset the alarm.",
         token_count=5,
-        metadata={},
+        provenance=Provenance(
+            document_id="manual",
+            source_path=["guide", "manual.md"],
+            section="Reset",
+            start_offset=0,
+            end_offset=16,
+        ),
     )
     retrieval = RetrievalResult(
         evidence=[Evidence(chunk, chunk.text)],
@@ -136,14 +137,15 @@ def _make_fresh_harness(tmp_path, monkeypatch):
     chunk = Chunk(
         chunk_id="stored-1",
         embedding=[],
-        document_id="manual",
-        source_path=["guide", "manual.md"],
-        section="Reset",
-        start_offset=0,
-        end_offset=16,
         text="Reset the alarm.",
         token_count=5,
-        metadata={},
+        provenance=Provenance(
+            document_id="manual",
+            source_path=["guide", "manual.md"],
+            section="Reset",
+            start_offset=0,
+            end_offset=16,
+        ),
     )
     retrieval = RetrievalResult(
         evidence=[Evidence(chunk, chunk.text)],

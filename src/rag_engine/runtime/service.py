@@ -1,12 +1,12 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from rag_common.config import RESOURCE_FIELDS, RetrievalSettings, Settings
 from rag_engine.engine.retrieve.evidence import Evidence
 from rag_engine.engine.retrieve.locality import EvidenceFits
 from rag_engine.engine.retrieve.pipeline import RetrievalResult, retrieve_evidence
-from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
+from rag_storage.models import SearchFilters
 
-from .config import RESOURCE_FIELDS, RetrievalSettings
 from .resources import RagRuntime
 
 
@@ -14,16 +14,14 @@ def format_passages(passages: list[Evidence]) -> list[dict[str, Any]]:
     """Prepare ranked passages with stable citation IDs for the current question."""
     evidence = []
     for index, passage in enumerate(passages, 1):
-        metadata = passage.chunk.metadata
+        source = passage.chunk.provenance
         evidence.append(
             {
                 "id": f"E{index}",
-                "source": metadata.get("source_document", passage.chunk.document_id),
-                "location": metadata.get(
-                    "source_location", "/".join(passage.chunk.source_path)
-                ),
-                "pages": metadata.get("source_pages", []),
-                "section": passage.chunk.section,
+                "source": source.source_document or source.document_id,
+                "location": source.source_location or "/".join(source.source_path),
+                "pages": source.source_pages or [],
+                "section": source.section,
                 "text": passage.text,
                 "chunk_ids": [passage.chunk.chunk_id],
             }
@@ -88,3 +86,8 @@ class RagService:
                 question, filters=filters, evidence_fits=evidence_fits
             ),
         )
+
+
+def build_service(settings: Settings) -> RagService:
+    runtime = RagRuntime.load(**settings.retrieval.model_dump(include=RESOURCE_FIELDS))
+    return RagService(runtime, settings.retrieval)

@@ -15,14 +15,8 @@ import pytest
 from chromadb.errors import InternalError
 from fastapi.testclient import TestClient
 
-from rag_engine.cli.errors import run_cli
-from rag_engine.engine.llm import llm_callers
-from rag_engine.engine.llm.answer_validation import extract_json_object
-from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
-from rag_engine.engine.vector_store import backends
-from rag_engine.engine.vector_store.Chroma_API import ChromaDatabaseAdapter
-from rag_engine.engine.vector_store.create_database import create_database
-from rag_engine.exceptions import (
+from rag_common.errors import run_cli
+from rag_common.exceptions import (
     DatabaseError,
     GenerationError,
     IndexingError,
@@ -32,10 +26,16 @@ from rag_engine.exceptions import (
     ServiceBusyError,
     SourceDocumentError,
 )
-from rag_engine.logging_config import configure_logging, log_operation, request_id
+from rag_common.logging_config import configure_logging, log_operation, request_id
+from rag_engine.engine.llm import llm_callers
+from rag_engine.engine.llm.answer_validation import extract_json_object
+from rag_engine.engine.retrieve.pipeline import retrieve_candidate_chunks
 from rag_engine.serving.app import create_app
 from rag_engine.serving.backend import BackendHealth
 from rag_engine.serving.models import QuestionResponse
+from rag_index.builder import IndexBuilder
+from rag_storage import backends
+from rag_storage.chroma import ChromaDatabaseAdapter
 
 
 @pytest.fixture
@@ -115,7 +115,7 @@ def test_database_driver_failure_has_a_typed_cause():
     collection.query.side_effect = cause
     client = Mock()
     client.get_collection.return_value = collection
-    from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
+    from rag_storage.models import SearchFilters
 
     with pytest.raises(DatabaseError) as caught:
         ChromaDatabaseAdapter(client).search([1.0], SearchFilters())
@@ -135,7 +135,7 @@ def test_indexing_embedding_failure_stops_before_database_writes(tmp_path, monke
     cause = RuntimeError("embedding model unavailable")
     embedder.encode.side_effect = cause
     with pytest.raises(IndexingError) as caught:
-        create_database(embedder, tmp_path, backend="failure-test")
+        IndexBuilder(embedder, tmp_path, backend="failure-test").create()
     assert caught.value.__cause__ is cause
     database.upsert_chunks.assert_not_called()
 

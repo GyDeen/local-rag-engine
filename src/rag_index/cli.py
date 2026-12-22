@@ -1,4 +1,4 @@
-"""Command-line entry point for one-time documentation indexing."""
+"""Command-line entry point for offline indexing and recovery."""
 
 import argparse
 import json
@@ -6,25 +6,41 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
-from rag_engine.cli.errors import run_cli
-from rag_engine.cli.model_arguments import (
+from rag_common.errors import run_cli
+from rag_common.logging_config import configure_logging
+from rag_common.model_arguments import (
     add_config_argument,
     add_model_arguments,
     resolve_arguments,
 )
-from rag_engine.engine.vector_store.create_database import create_database
-from rag_engine.engine.vector_store.database_metadata_model import MetadataKey
-from rag_engine.engine.vector_store.metadata_extraction import MetadataFieldRule
-from rag_engine.logging_config import configure_logging
-from rag_engine.settings import DEFAULT_MAX_CHUNK_TOKENS
+from rag_common.settings import DEFAULT_MAX_CHUNK_TOKENS
+from rag_index.builder import IndexBuilder
+from rag_index.metadata_extraction import MetadataFieldRule
+from rag_storage.models import MetadataKey
 
 
 def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Build a new documentation index once. Existing collections are rejected.",
+        description="Build a fresh index, resume interrupted work or sync documents offline.",
         allow_abbrev=False,
     )
     add_config_argument(parser)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue a stopped build or sync with identical inputs.",
+    )
+    mode.add_argument(
+        "--sync",
+        action="store_true",
+        help="Add and replace changed documents in an existing offline index.",
+    )
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="With --sync, delete documents absent from the source tree.",
+    )
     parser.add_argument("--docs-root", type=Path)
     parser.add_argument("--database-backend")
     parser.add_argument("--database-path", type=Path)
@@ -56,11 +72,14 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="JSON rules for extracting document metadata from labelled lines.",
     )
-    return resolve_arguments(parser, parser.parse_args(argv), indexing=True)
+    args = parser.parse_args(argv)
+    if args.prune and not args.sync:
+        parser.error("--prune requires --sync")
+    return resolve_arguments(parser, args, indexing=True)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Load indexing dependencies and build one new collection."""
+    """Run the selected offline index operation."""
 
     configure_logging()
     arguments = _parse_arguments(argv)
@@ -84,9 +103,10 @@ def main(argv: list[str] | None = None) -> int:
     from sentence_transformers import SentenceTransformer
 
     retrieval = arguments.settings.retrieval
-    count = create_database(
+    builder = IndexBuilder(
         embedder=SentenceTransformer(retrieval.embedding_model),
         docs_root=index.docs_root,
+        embedding_model=retrieval.embedding_model,
         max_chunk_tokens=index.max_chunk_tokens,
         overlap_tokens=index.overlap_tokens,
         cross_encoder_model=(
@@ -101,6 +121,12 @@ def main(argv: list[str] | None = None) -> int:
         database_path=retrieval.database_path,
         collection_name=retrieval.collection,
     )
+    if arguments.resume:
+        count = builder.resume()
+    elif arguments.sync:
+        count = builder.sync(prune=arguments.prune)
+    else:
+        count = builder.create()
     print(json.dumps({"collection": retrieval.collection, "indexed_chunks": count}))
     return 0
 

@@ -8,15 +8,16 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from rag_common.config import GenerationSettings, Settings, load_config
+from rag_common.exceptions import GenerationError, ModelResponseError
+from rag_common.settings import DEFAULT_CONTEXT_LENGTH
 from rag_engine.engine.llm.llm_callers import (
     OLLAMA_HOST,
     OLLAMA_MODEL,
     preload_ollama_model,
 )
-from rag_engine.engine.vector_store.database_metadata_model import SearchFilters
-from rag_engine.exceptions import GenerationError, ModelResponseError
 from rag_engine.runtime import RagService, RetrievalSettings
-from rag_engine.runtime.config import GenerationSettings, Settings, load_config
+from rag_engine.runtime.service import build_service
 from rag_engine.serving.answers import answer_evidence_fits, answer_question
 from rag_engine.serving.backend import (
     BackendHealth,
@@ -25,7 +26,7 @@ from rag_engine.serving.backend import (
 )
 from rag_engine.serving.models import QuestionResponse
 from rag_engine.serving.warmup import warmup_retrieval
-from rag_engine.settings import DEFAULT_CONTEXT_LENGTH
+from rag_storage.models import SearchFilters
 
 from .generation import (
     ConcurrencyGenerationConfig,
@@ -202,7 +203,7 @@ def _server_settings() -> Settings:
 
 
 async def _load_service(settings: Settings, *, retrieval_only: bool) -> RagService:
-    service = await asyncio.to_thread(settings.build_service)
+    service = await asyncio.to_thread(build_service, settings)
     if not retrieval_only:
         await asyncio.to_thread(
             preload_ollama_model,

@@ -2,7 +2,7 @@
 # generation model is expected on the host rather than in a container.
 #
 #   ollama serve                       # on the host, then: ollama pull qwen3:4b
-#   docker compose -f compose.dev.yaml run --rm dev python -m rag_engine.cli.index --config configs/default.json
+#   docker compose -f compose.dev.yaml run --rm dev python -m rag_index --config configs/default.json
 #   docker compose -f compose.dev.yaml up -d dev  # http://localhost:8000/docs
 #
 # For the shipped stack, use compose.yaml instead.

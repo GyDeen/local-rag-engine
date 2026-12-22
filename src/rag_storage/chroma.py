@@ -1,7 +1,7 @@
-import json
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
+from dataclasses import fields
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -10,26 +10,38 @@ import chromadb
 from chromadb.api import ClientAPI
 from chromadb.errors import ChromaError, NotFoundError
 
-from rag_engine.exceptions import DatabaseError, SourceDocumentError
-from rag_engine.logging_config import log_operation
-from rag_engine.settings import DEFAULT_COLLECTION_NAME, DEFAULT_DATABASE_PATH
-
-from .base import ChunkStore
-from .database_metadata_model import Chunk, SearchFilters, require_chunk_text
-from .lexical import LexicalIndex, create_lexical_index, update_lexical_index
+from rag_common.exceptions import DatabaseError, IndexingError, SourceDocumentError
+from rag_common.logging_config import log_operation
+from rag_common.settings import DEFAULT_COLLECTION_NAME, DEFAULT_DATABASE_PATH
+from rag_storage.base import ChunkStore
+from rag_storage.lexical import LexicalIndex, create_lexical_index, update_lexical_index
+from rag_storage.manifest import Manifest
+from rag_storage.models import (
+    SOURCE_FILTERS,
+    Chunk,
+    Provenance,
+    SearchFilters,
+    require_chunk_text,
+)
 
 DEFAULT_CHROMA_DATABASE_PATH = DEFAULT_DATABASE_PATH
 DEFAULT_CHROMA_COLLECTION_NAME = DEFAULT_COLLECTION_NAME
 RRF_RANK_CONSTANT = 60
-_RECORD_FIELDS = (
-    "document_id",
-    "source_path",
-    "section",
-    "start_offset",
-    "end_offset",
-    "text",
-    "token_count",
-)
+_SOURCE_PREFIX = "rag_"
+_ATTRIBUTE_PREFIX = "attr_"
+
+
+def _chunk_metadata(chunk: Chunk) -> dict[str, Any]:
+    """Keep source fields and arbitrary user attributes in disjoint namespaces."""
+    return {
+        _SOURCE_PREFIX + "token_count": chunk.token_count,
+        **{
+            _SOURCE_PREFIX + field.name: value
+            for field in fields(Provenance)
+            if (value := getattr(chunk.provenance, field.name)) is not None
+        },
+        **{_ATTRIBUTE_PREFIX + name: value for name, value in chunk.attributes.items()},
+    }
 
 
 class ChromaDatabaseAdapter(ChunkStore):
@@ -53,6 +65,46 @@ class ChromaDatabaseAdapter(ChunkStore):
         )
         self._lexical_index: LexicalIndex | None = None
         self._hybrid_lock = Lock()
+        self.collection_id = str(self._collection.id)
+        self.manifest_path = (
+            Path(database_path) / f"index-{self.collection_id}.json"
+            if database_path is not None
+            else None
+        )
+        self._published = None
+
+    def _manifest_stamp(self):
+        stat = self.manifest_path.stat()
+        return stat.st_ino, stat.st_mtime_ns
+
+    def check_snapshot(self):
+        if self._published is not None and self._manifest_stamp() != self._published:
+            raise IndexingError(
+                "Index changed. Reopen the collection after indexing finishes."
+            )
+
+    def verify_ids(self, expected: set[str]):
+        """Check exact membership in both stores, including FTS row mapping."""
+        actual = set(self._collection.get(include=[])["ids"])
+        if actual != expected:
+            raise IndexingError("Chroma chunk IDs differ from the index plan")
+        with closing(
+            sqlite3.connect(
+                self._lexical_path.resolve().as_uri() + "?mode=ro", uri=True
+            )
+        ) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise IndexingError("BM25 index is dirty")
+            rows = db.execute(
+                "SELECT ids.chunk_id, passages.chunk_id FROM ids LEFT JOIN passages ON ids.rowid=passages.rowid"
+            )
+            valid = {key for key, other in rows if key == other}
+            if valid != expected or any(
+                db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                != len(expected)
+                for table in ("ids", "passages")
+            ):
+                raise IndexingError("BM25 chunk IDs differ from the index plan")
 
     @log_operation(
         "Vector database upsert",
@@ -65,17 +117,16 @@ class ChromaDatabaseAdapter(ChunkStore):
         if not chunks:
             return
 
-        with (
-            self._hybrid_lock,
-            self._lexical_update([(c.chunk_id, c.text) for c in chunks]),
-        ):
-            self._invalidate_lexical_index()
-            self._collection.upsert(
-                ids=[chunk.chunk_id for chunk in chunks],
-                embeddings=[chunk.embedding for chunk in chunks],
-                documents=[self._encode_record(chunk) for chunk in chunks],
-                metadatas=[chunk.metadata or None for chunk in chunks],
-            )
+        ids = [chunk.chunk_id for chunk in chunks]
+        if len(ids) != len(set(ids)):
+            raise DatabaseError("Duplicate chunk IDs in upsert batch")
+        metadata = [_chunk_metadata(chunk) for chunk in chunks]
+        with self._write_transaction() as lexical:
+            # Native Chroma upsert merges metadata. Replace entire records instead.
+            existing = self._collection.get(ids=ids, include=[])["ids"]
+            if existing:
+                self._delete_chunks(existing, lexical)
+            self._insert_chunks(chunks, metadata, lexical)
 
     @log_operation(
         "Vector database delete",
@@ -84,19 +135,41 @@ class ChromaDatabaseAdapter(ChunkStore):
     )
     def delete_chunks(self, chunk_ids: Sequence[str]) -> None:
         """Delete all chunks whose IDs are supplied."""
-
         if chunk_ids:
-            with (
-                self._hybrid_lock,
-                self._lexical_update([(chunk_id, None) for chunk_id in chunk_ids]),
-            ):
-                self._invalidate_lexical_index()
-                self._collection.delete(ids=list(chunk_ids))
+            with self._write_transaction() as lexical:
+                self._delete_chunks(chunk_ids, lexical)
 
-    def _lexical_update(self, changes: Sequence[tuple[str, str | None]]):
-        if self._lexical_path is None:
-            return nullcontext()
-        return update_lexical_index(self._lexical_path, changes, self._stored_passages)
+    @contextmanager
+    def _write_transaction(self) -> Iterator[dict[str, str | None]]:
+        """Serialize Chroma writes and commit the final lexical changes once."""
+        update = (
+            update_lexical_index(self._lexical_path, self._stored_passages)
+            if self._lexical_path is not None
+            else nullcontext({})
+        )
+        with self._hybrid_lock, update as lexical:
+            self._invalidate_lexical_index()
+            yield lexical
+
+    def _delete_chunks(
+        self, ids: Sequence[str], lexical: dict[str, str | None]
+    ) -> None:
+        self._collection.delete(ids=list(ids))
+        lexical.update(dict.fromkeys(ids))
+
+    def _insert_chunks(
+        self,
+        chunks: Sequence[Chunk],
+        metadata: list[dict[str, Any]],
+        lexical: dict[str, str | None],
+    ) -> None:
+        self._collection.add(
+            ids=[chunk.chunk_id for chunk in chunks],
+            embeddings=[chunk.embedding for chunk in chunks],
+            documents=[chunk.text for chunk in chunks],
+            metadatas=metadata,
+        )
+        lexical.update((chunk.chunk_id, chunk.text) for chunk in chunks)
 
     def _invalidate_lexical_index(self) -> None:
         if self._lexical_index is not None:
@@ -111,11 +184,13 @@ class ChromaDatabaseAdapter(ChunkStore):
     def get_chunk_by_id(self, chunk_id: str) -> Chunk | None:
         """Return one chunk by its exact ID, or None when it does not exist."""
 
+        self.check_snapshot()
         result = self._collection.get(
             ids=[chunk_id],
             include=["documents", "metadatas", "embeddings"],
         )
 
+        self.check_snapshot()
         if result["embeddings"] is None:
             raise DatabaseError("Chroma did not return the requested embedding")
 
@@ -153,6 +228,7 @@ class ChromaDatabaseAdapter(ChunkStore):
         limit: int = 5,
     ) -> list[tuple[Chunk, float]]:
         """Return the nearest chunks with cosine similarity scaled to [0, 1]."""
+        self.check_snapshot()
         arguments: dict[str, Any] = {
             "query_embeddings": [list(query)],
             "n_results": limit,
@@ -164,9 +240,11 @@ class ChromaDatabaseAdapter(ChunkStore):
             arguments["where"] = where
 
         result = self._collection.query(**arguments)
+        self.check_snapshot()
         ids = result["ids"][0]
         documents = (result["documents"] or [[None] * len(ids)])[0]
         metadatas = (result["metadatas"] or [[]])[0]
+        self.check_snapshot()
         if result["embeddings"] is None:
             raise DatabaseError("Chroma did not return the requested embedding")
         embeddings = result["embeddings"][0]
@@ -252,6 +330,7 @@ class ChromaDatabaseAdapter(ChunkStore):
             missing_ids = [chunk_id for chunk_id in fused_ids if chunk_id not in by_id]
             if missing_ids:
                 by_id.update(self._load_lexical_hits(missing_ids))
+            self.check_snapshot()
             # Both rankings putting a chunk first gives the maximum RRF score.
             max_score = 2 / (RRF_RANK_CONSTANT + 1)
             return [
@@ -269,7 +348,7 @@ class ChromaDatabaseAdapter(ChunkStore):
             for chunk_id, document in zip(
                 batch["ids"], batch["documents"] or [], strict=True
             ):
-                text = self._decode_record(document, chunk_id)["text"]
+                text = require_chunk_text(document, chunk_id)
                 if text:
                     yield chunk_id, text
 
@@ -291,40 +370,16 @@ class ChromaDatabaseAdapter(ChunkStore):
         }
 
     @staticmethod
-    def _encode_record(chunk: Chunk) -> str:
-        """Persist chunk properties separately from filterable metadata."""
-
-        return json.dumps({key: getattr(chunk, key) for key in _RECORD_FIELDS})
-
-    @staticmethod
-    def _decode_record(document: str | None, chunk_id: str) -> dict[str, Any]:
-        """Expose one text field to vector retrieval and lexical indexing."""
-        if document is None:
-            raise SourceDocumentError(
-                "Stored chunk properties are missing. Rebuild the index "
-                "into a fresh collection."
-            )
-        try:
-            record = json.loads(document)
-        except json.JSONDecodeError as error:
-            raise SourceDocumentError(
-                f"Invalid JSON for chunk {chunk_id!r}. Rebuild the index."
-            ) from error
-        if not isinstance(record, dict) or record.keys() != set(_RECORD_FIELDS):
-            raise SourceDocumentError(
-                f"Invalid record for chunk {chunk_id!r}. Rebuild the index."
-            )
-        require_chunk_text(record["text"], chunk_id)
-        return record
-
-    @staticmethod
     def _extract_filters(filters: SearchFilters) -> dict[str, Any] | None:
         """Translate project search filters into a Chroma where expression."""
 
-        clauses = [
-            {"$or": [{field: {"$eq": value}}, {field: {"$contains": value}}]}
-            for field, value in filters.active_fields()
-        ]
+        clauses = []
+        for name, value in filters.active_fields():
+            prefix = _SOURCE_PREFIX if name in SOURCE_FILTERS else _ATTRIBUTE_PREFIX
+            field = prefix + name
+            clauses.append(
+                {"$or": [{field: {"$eq": value}}, {field: {"$contains": value}}]}
+            )
 
         if not clauses:
             return None
@@ -343,12 +398,32 @@ class ChromaDatabaseAdapter(ChunkStore):
     ) -> Chunk:
         """Reconstruct a complete chunk from its separately stored fields."""
 
-        chunk_info = ChromaDatabaseAdapter._decode_record(document, chunk_id)
+        text = require_chunk_text(document, chunk_id)
+        source = {}
+        attributes = {}
+        for name, value in metadata.items():
+            if name.startswith(_SOURCE_PREFIX):
+                source[name.removeprefix(_SOURCE_PREFIX)] = value
+            elif name.startswith(_ATTRIBUTE_PREFIX):
+                attributes[name.removeprefix(_ATTRIBUTE_PREFIX)] = value
+            else:
+                raise SourceDocumentError(
+                    f"Unexpected metadata for chunk {chunk_id!r}. Rebuild the index."
+                )
+        token_count = source.pop("token_count", None)
+        try:
+            provenance = Provenance(**source)
+        except ValueError as exc:
+            raise SourceDocumentError(
+                f"Invalid provenance for chunk {chunk_id!r}. Rebuild the index."
+            ) from exc
         return Chunk(
             chunk_id=chunk_id,
             embedding=[float(value) for value in embedding],
-            metadata=dict(metadata),
-            **chunk_info,
+            text=text,
+            token_count=token_count,
+            provenance=provenance,
+            attributes=attributes,
         )
 
 
@@ -373,7 +448,7 @@ def create_chroma_database(
     return database
 
 
-def open_chroma_database(
+def _open_for_indexing(
     database_path: str | Path = DEFAULT_CHROMA_DATABASE_PATH,
     collection_name: str = DEFAULT_CHROMA_COLLECTION_NAME,
 ) -> ChunkStore:
@@ -392,6 +467,31 @@ def open_chroma_database(
             f"Collection {collection_name!r} does not exist. "
             "Run the database creation command first."
         ) from error
-    if database._collection.count() == 0:
+    return database
+
+
+def open_chroma_database(
+    database_path: str | Path = DEFAULT_CHROMA_DATABASE_PATH,
+    collection_name: str = DEFAULT_CHROMA_COLLECTION_NAME,
+    *,
+    embedding_model: str | None = None,
+) -> ChunkStore:
+    database = _open_for_indexing(database_path, collection_name)
+    if database._collection.count() == 0 and not database.manifest_path.exists():
         raise ValueError(f"Collection {collection_name!r} contains no indexed chunks")
+    if database.manifest_path.exists():
+        database._published = database._manifest_stamp()
+    state = Manifest.load(database.manifest_path, database.collection_id)
+    if (
+        embedding_model is not None
+        and state.settings.embedding_model != embedding_model
+    ):
+        raise IndexingError(
+            f"Index requires embedding model {state.settings.embedding_model!r}, got {embedding_model!r}"
+        )
+    if not state.total or database._collection.count() != state.total:
+        raise IndexingError(
+            "Incomplete index. Stored chunk count differs from manifest."
+        )
+    database.check_snapshot()
     return database

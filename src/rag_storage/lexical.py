@@ -2,16 +2,15 @@
 
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Set
 from contextlib import closing, contextmanager
 from itertools import islice
 from pathlib import Path
 
 from filelock import FileLock
 
-from rag_engine.exceptions import DatabaseError
-
-from .base import DatabaseAdapter
+from rag_common.exceptions import DatabaseError
+from rag_storage.base import DatabaseAdapter
 
 _QUERY_TERM = re.compile(r"[^\W_]+(?:[-._][^\W_]+)*")
 _CREATE_FTS = (
@@ -29,10 +28,9 @@ def create_lexical_index(path: Path) -> None:
 @contextmanager
 def update_lexical_index(
     path: Path,
-    changes: Sequence[tuple[str, str | None]],
     stored_passages: Callable[[], Iterable[tuple[str, str]]],
-) -> Iterator[None]:
-    """Serialize paired writes and leave a durable dirty marker on interruption."""
+) -> Iterator[dict[str, str | None]]:
+    """Stage final text by ID (None deletes) and leave a dirty marker on failure."""
     if not path.is_file():
         raise DatabaseError("Missing BM25 index. Rebuild the collection.")
     uri = path.resolve().as_uri() + "?mode=rw"
@@ -43,14 +41,15 @@ def update_lexical_index(
         rebuild = state == 2
         db.execute("PRAGMA user_version = 2")
         db.commit()
-        yield  # Write to the authoritative Chroma collection.
+        changes: dict[str, str | None] = {}
+        yield changes
         with db:
             if rebuild:
                 db.execute("DELETE FROM passages")
                 db.execute("DELETE FROM ids")
                 entries = stored_passages()
             else:
-                entries = changes
+                entries = changes.items()
             for chunk_id, body in entries:
                 if body:
                     db.execute("INSERT OR IGNORE INTO ids VALUES (?)", (chunk_id,))

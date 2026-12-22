@@ -7,7 +7,7 @@ as LLM-readable text, and builds document references from chunk metadata
 
 from typing import Any, Dict, List
 
-from rag_engine.engine.vector_store.database_metadata_model import require_chunk_text
+from rag_storage.models import require_chunk_text
 
 UNKNOWN = "I don't know"
 
@@ -20,9 +20,8 @@ def normalise_chunks(
 ) -> List[Dict[str, Any]]:
     """Map stored chunk dicts onto the LLM evidence format.
 
-    Accepts dicts in the shape of an rag_engine ``Chunk`` (e.g. from
-    ``dataclasses.asdict``) and assign stable evidence ids ``C1..Cn`` in
-    supply order. Indexed text is available with each result.
+    Accepts evidence from ``to_stored`` and assigns stable evidence ids
+    ``C1..Cn`` in supply order.
     """
 
     normalised: List[Dict[str, Any]] = []

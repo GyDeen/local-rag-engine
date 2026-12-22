@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from rag_engine.exceptions import IndexingError
-from rag_engine.logging_config import log_operation
+from rag_common.exceptions import IndexingError
+from rag_common.logging_config import log_operation
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
-    from .data_chunking import TokenCounter
+    from rag_index.chunking import TokenCounter
 
-from .base import ChunkStore
-from .database_metadata_model import Chunk
+from rag_storage.base import ChunkStore
+from rag_storage.models import Chunk
 
 logger = logging.getLogger(__name__)
 
@@ -27,11 +28,13 @@ def embed_and_store_chunks(
     *,
     token_counter: TokenCounter,
     max_chunk_tokens: int,
+    start_at: int = 0,
+    checkpoint: Callable[[int], None] | None = None,
 ) -> None:
     """Embed and store source chunks in bounded batches during database creation."""
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
-    for start in range(0, len(chunks), batch_size):
+    for start in range(start_at, len(chunks), batch_size):
         logger.debug(
             "Index batch started offset=%s total_chunks=%s", start, len(chunks)
         )
@@ -42,6 +45,8 @@ def embed_and_store_chunks(
             token_counter,
             max_chunk_tokens,
         )
+        if checkpoint is not None:
+            checkpoint(min(start + batch_size, len(chunks)))
         logger.info(
             "Index progress stored_chunks=%s total_chunks=%s",
             min(start + batch_size, len(chunks)),

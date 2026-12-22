@@ -8,7 +8,7 @@ from time import perf_counter
 from typing import ParamSpec, TypeVar
 from urllib.error import HTTPError
 
-from rag_engine.exceptions import RagError, ServiceBusyError
+from rag_common.exceptions import RagError, ServiceBusyError
 
 request_id: ContextVar[str] = ContextVar("request_id", default="-")
 P = ParamSpec("P")
@@ -38,20 +38,21 @@ def configure_logging() -> None:
         raise ValueError(
             "RAG_LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL"
         )
-    logger = logging.getLogger("rag_engine")
-    logger.setLevel(level)
-    if any(getattr(handler, "_rag_handler", False) for handler in logger.handlers):
-        return
-    handler = ConsoleHandler()
-    handler._rag_handler = True
-    handler.addFilter(RequestContextFilter())
-    handler.setFormatter(
-        logging.Formatter(
-            "%(asctime)s %(levelname)s %(name)s request_id=%(request_id)s: %(message)s"
+    for name in ("rag_engine", "rag_index", "rag_storage", "rag_common", "rag_eval"):
+        logger = logging.getLogger(name)
+        logger.setLevel(level)
+        if any(getattr(handler, "_rag_handler", False) for handler in logger.handlers):
+            continue
+        handler = ConsoleHandler()
+        handler._rag_handler = True
+        handler.addFilter(RequestContextFilter())
+        handler.setFormatter(
+            logging.Formatter(
+                "%(asctime)s %(levelname)s %(name)s request_id=%(request_id)s: %(message)s"
+            )
         )
-    )
-    logger.addHandler(handler)
-    logger.propagate = False
+        logger.addHandler(handler)
+        logger.propagate = False
 
 
 def log_operation(

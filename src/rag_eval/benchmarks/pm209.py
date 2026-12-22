@@ -5,7 +5,7 @@ import json
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
-from rag_engine.settings import PROJECT_ROOT
+from rag_common.settings import PROJECT_ROOT
 
 
 def prepare(archive: Path, destination: Path) -> tuple[int, int]:
