@@ -26,7 +26,7 @@ FilterValue: TypeAlias = (
     | Annotated[FiniteFloat, Field(strict=True)]
 )
 
-# These public filter names refer to source information, including in CLI output.
+# These public filter names refer to source information.
 SOURCE_FILTERS = (
     "document_title",
     "source_document",

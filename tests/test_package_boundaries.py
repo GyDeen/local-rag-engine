@@ -31,7 +31,6 @@ def _imported_modules(path: Path) -> Iterator[str]:
 def test_engine_and_runtime_do_not_depend_on_application_adapters(layer):
     forbidden = (
         "rag_engine.serving",
-        "rag_engine.cli",
         "fastapi",
         "starlette",
         "uvicorn",
@@ -46,23 +45,11 @@ def test_engine_and_runtime_do_not_depend_on_application_adapters(layer):
             ), f"{path.relative_to(SOURCE_ROOT)} imports forbidden dependency {module}"
 
 
-def test_only_batch_cli_can_import_offline_evaluation():
-    for path in (SOURCE_ROOT / "rag_engine").rglob("*.py"):
-        if path == SOURCE_ROOT / "rag_engine/cli/batch.py":
-            continue
-        for module in _imported_modules(path):
-            assert (
-                module.partition(".")[0] != "rag_eval"
-            ), f"{path.relative_to(SOURCE_ROOT)} imports offline evaluation: {module}"
-
-
 @pytest.mark.parametrize(
     "module",
     [
-        "rag_engine.cli",
+        "rag_eval",
         "rag_index",
-        "rag_engine.cli.retrieve",
-        "rag_engine.cli.answer",
         "rag_index.ingestion",
         "rag_eval.benchmarks.prepare",
     ],
@@ -83,8 +70,9 @@ except SystemExit as error:
     assert error.code == 0
 if sys.argv[0] in ('rag_index', 'rag_index.ingestion'):
     assert 'rag_engine' not in sys.modules
-if sys.argv[0].startswith('rag_engine.'):
+if sys.argv[0] == 'rag_eval':
     assert 'rag_index' not in sys.modules
+    assert 'rag_engine' not in sys.modules
 assert 'fastapi' not in sys.modules
 assert 'sentence_transformers' not in sys.modules
 assert 'chromadb' not in sys.modules
@@ -107,10 +95,11 @@ assert 'chromadb' not in sys.modules
         ("rag_common", set()),
         ("rag_storage", {"rag_common"}),
         ("rag_index", {"rag_common", "rag_storage"}),
-        ("rag_engine", {"rag_common", "rag_storage", "rag_eval"}),
+        ("rag_engine", {"rag_common", "rag_storage"}),
+        ("rag_eval", {"rag_common", "rag_engine", "rag_storage"}),
     ],
 )
-def test_indexing_and_query_dependencies(package, allowed):
+def test_package_dependencies(package, allowed):
     for path in (SOURCE_ROOT / package).rglob("*.py"):
         for module in _imported_modules(path):
             dependency = module.partition(".")[0]

@@ -4,8 +4,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from rag_engine.cli import retrieve as cli
 from rag_engine.engine.retrieve import retrieve_evidence
+from rag_eval import cli
 from rag_storage.models import Chunk, Provenance
 
 
@@ -78,9 +78,8 @@ def test_rejects_invalid_retrieval_limits(chunk_limit, file_limit, error):
 def test_cli_configures_chunk_and_expansion_limits():
     args = cli._parse_arguments(
         [
-            "Worker?",
             "--config",
-            "configs/default.json",
+            "configs/techmanualqa.json",
             "--chunk-limit",
             "8",
             "--evidence-rank-limit",
@@ -98,20 +97,28 @@ def test_cli_configures_chunk_and_expansion_limits():
 
 @pytest.mark.parametrize(
     "flag",
-    ["--section-limit", "--file-limit", "--limit", "--llm-file-limit", "--max-rounds"],
+    ["--section-limit", "--llm-file-limit", "--max-rounds"],
 )
 def test_retrieval_rejects_obsolete_or_inapplicable_limits(flag):
     with pytest.raises(SystemExit):
-        cli._parse_arguments(["Worker?", "--config", "configs/default.json", flag, "2"])
+        cli._parse_arguments(["--config", "configs/techmanualqa.json", flag, "2"])
+
+
+def test_case_and_file_limits_are_independent():
+    args = cli._parse_arguments(
+        ["--config", "configs/techmanualqa.json", "--limit", "2", "--file-limit", "4"]
+    )
+    assert args.settings.benchmark.limit == 2
+    assert args.settings.retrieval.file_limit == 4
 
 
 def test_backend_option_requires_a_choice_of_backends(monkeypatch):
-    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
+    monkeypatch.setenv("RAG_CONFIG", "configs/techmanualqa.json")
     monkeypatch.setattr(cli, "available_database_backends", lambda: ("chroma",))
     with pytest.raises(SystemExit):
-        cli._parse_arguments(["Worker?", "--database-backend", "other"])
+        cli._parse_arguments(["--database-backend", "other"])
     monkeypatch.setattr(cli, "available_database_backends", lambda: ("chroma", "other"))
-    args = cli._parse_arguments(["Worker?", "--database-backend", "other"])
+    args = cli._parse_arguments(["--database-backend", "other"])
     assert args.database_backend == "other"
 
 
@@ -131,31 +138,21 @@ def test_ranked_anchors_have_no_implicit_source_cap(count):
 
 
 def test_cli_dense_weight_uses_profile_then_override(monkeypatch):
-    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
-    question = "How do I reset the worker?"
+    monkeypatch.setenv("RAG_CONFIG", "configs/techmanualqa.json")
     monkeypatch.delenv("RAG_DENSE_WEIGHT", raising=False)
-    assert cli._parse_arguments([question]).settings.retrieval.dense_weight == 0.0
+    assert cli._parse_arguments([]).settings.retrieval.dense_weight == 0.0
 
     monkeypatch.setenv("RAG_DENSE_WEIGHT", "0.3")
-    assert cli._parse_arguments([question]).settings.retrieval.dense_weight == 0.0
-    assert (
-        cli._parse_arguments(
-            [question, "--dense-weight", "0.2"]
-        ).settings.retrieval.dense_weight
-        == 0.2
-    )
+    assert cli._parse_arguments([]).settings.retrieval.dense_weight == 0.0
+    args = cli._parse_arguments(["--dense-weight", "0.2"])
+    assert args.settings.retrieval.dense_weight == 0.2
 
     with pytest.raises(SystemExit):
-        cli._parse_arguments([question, "--dense-weight", "invalid"])
+        cli._parse_arguments(["--dense-weight", "invalid"])
 
 
 def test_cli_can_disable_hybrid_search(monkeypatch):
-    monkeypatch.setenv("RAG_CONFIG", "configs/default.json")
-    question = "How do I reset the worker?"
-    assert cli._parse_arguments([question]).settings.retrieval.hybrid_search is True
-    assert (
-        cli._parse_arguments(
-            [question, "--no-hybrid-search"]
-        ).settings.retrieval.hybrid_search
-        is False
-    )
+    monkeypatch.setenv("RAG_CONFIG", "configs/techmanualqa.json")
+    assert cli._parse_arguments([]).settings.retrieval.hybrid_search is True
+    args = cli._parse_arguments(["--no-hybrid-search"])
+    assert args.settings.retrieval.hybrid_search is False

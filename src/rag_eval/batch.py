@@ -1,6 +1,5 @@
-"""CLI boundary for offline scoring. Single requests never import evaluators."""
+"""Connect benchmark and judging profiles to the retrieval engine."""
 
-import argparse
 import json
 import re
 from functools import partial
@@ -15,10 +14,12 @@ from rag_eval.benchmarks.run import load_cases, run_benchmark
 from rag_eval.cases import load_question_cases, reference_answers
 
 
-def _benchmark(config: Settings) -> int:
-    cases = load_cases(config.benchmark)
-    service = build_service(config)
+def run_benchmark_profile(config: Settings) -> dict:
     args = config.benchmark
+    if args is None:
+        raise ValueError("Expected a benchmark profile")
+    cases = load_cases(args)
+    service = build_service(config)
     window = config.generation.context_length
 
     def retrieve(question):
@@ -51,39 +52,30 @@ def _benchmark(config: Settings) -> int:
         else None
     )
     evaluation_embedder = service.runtime.embedder if args.cosine else None
-    report = run_benchmark(
+    return run_benchmark(
         config,
         cases,
         retrieve,
         generate=generate,
         evaluation_embedder=evaluation_embedder,
     )
-    print(json.dumps(report["summary"], indent=2))
-    return 0
-
-
-def retrieve_batch(arguments: argparse.Namespace) -> int:
-    config = arguments.settings
-    if config.benchmark is None:
-        raise ValueError("Expected a benchmark profile")
-    if config.benchmark.generate:
-        raise ValueError("Use the answer CLI for generation benchmarks")
-    return _benchmark(config)
 
 
 def _generate_and_judge(
-    arguments: argparse.Namespace,
     config: Settings,
     reference_document: dict[str, Any],
     judge_caller: Any,
+    *,
+    case_ids: list[str] | None,
+    output_dir: Path,
 ) -> int:
     """Retrieve and generate for each question, judging those with references."""
     generation = config.generation
     cases = load_question_cases(config.evaluation.cases)
     if not cases:
         raise ValueError("No evaluation questions found")
-    if arguments.case_ids:
-        wanted = set(arguments.case_ids)
+    if case_ids:
+        wanted = set(case_ids)
         unknown = wanted - {case["id"] for case in cases}
         if unknown:
             raise ValueError(
@@ -103,7 +95,7 @@ def _generate_and_judge(
 
         evaluation_embedder = SentenceTransformer(config.evaluation.model)
 
-    arguments.output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
     model_slug = generation.model.replace(":", "-").replace("/", "-")
 
     for position, case in enumerate(cases, start=1):
@@ -142,7 +134,7 @@ def _generate_and_judge(
             )
 
         case_slug = re.sub(r"[^a-zA-Z0-9_.-]", "-", identifier)
-        output_path = arguments.output_dir / (
+        output_path = output_dir / (
             f"{position:04d}-{case_slug}-{model_slug}-{config.retrieval.reranker}-all.json"
         )
         output_path.write_text(
@@ -154,32 +146,35 @@ def _generate_and_judge(
     return 0
 
 
-def answer_batch(arguments: argparse.Namespace) -> int:
-    config = arguments.settings
-    if config.benchmark is not None:
-        if not config.benchmark.generate:
-            raise ValueError("Use the retrieve CLI for retrieval-only benchmarks")
-        if arguments.input_results or arguments.case_ids or arguments.output_dir:
-            raise ValueError(
-                "Use --cases with a benchmark profile. Saved results, case IDs and output directories require a judging profile."
-            )
-        return _benchmark(config)
+def run_evaluation(
+    config: Settings,
+    *,
+    output_dir: Path,
+    case_ids: list[str] | None = None,
+    input_results: list[Path] | None = None,
+) -> int:
+    """Judge generated answers or evaluate existing results without new retrieval."""
     if config.evaluation is None:
-        raise ValueError("Batch answers require benchmark or evaluation settings")
-    arguments.output_dir = arguments.output_dir or Path("output")
+        raise ValueError("Expected an evaluation profile")
     judge_caller = None
     if "llm" in config.evaluation.judges:
         judge_caller = judge_results.build_judge_caller(config.evaluation.llm)
 
     with config.evaluation.reference_answers.open(encoding="utf-8") as handle:
         reference_document = json.load(handle)
-    if arguments.input_results:
+    if input_results:
         return judge_results.judge_saved_results(
-            input_results=arguments.input_results,
-            output_dir=arguments.output_dir,
+            input_results=input_results,
+            output_dir=output_dir,
             settings=config.evaluation,
             reference_document=reference_document,
             judge_caller=judge_caller,
-            case_ids=arguments.case_ids,
+            case_ids=case_ids,
         )
-    return _generate_and_judge(arguments, config, reference_document, judge_caller)
+    return _generate_and_judge(
+        config,
+        reference_document,
+        judge_caller,
+        case_ids=case_ids,
+        output_dir=output_dir,
+    )

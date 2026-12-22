@@ -221,7 +221,7 @@ def test_cli_failure_exits_nonzero_without_success_output(tmp_path):
         [
             sys.executable,
             "-m",
-            "rag_engine.cli.retrieve",
+            "rag_eval",
             "--config",
             "configs/linuxcnc.json",
             "--cases",

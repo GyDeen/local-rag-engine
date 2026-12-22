@@ -74,7 +74,7 @@ flowchart TD
 | [Engine](src/rag_engine/engine/) | Prepares queries, ranks results, selects evidence and generates answers. |
 | [Runtime](src/rag_engine/runtime/) | Loads and shares retrieval resources across requests. |
 | [HTTP service](src/rag_engine/serving/) | Serves evidence and optional cited answers through FastAPI. |
-| [CLI](src/rag_engine/cli/) | Runs local retrieval and answer generation. |
+| [Benchmark CLI](src/rag_eval/cli.py) | Runs retrieval, optional generation and answer judging with `python -m rag_eval`. |
 | [Evaluation](src/rag_eval/) | Exercises the application and scores results against reference labels. |
 
 See the [database architecture note](docs/database-architecture.md) for the adapter design, its trade-offs, and the options for switching storage backends.
@@ -111,7 +111,7 @@ instructions, passage labels, request context, 32 tokens for chat formatting, an
 an answer allowance of one eighth of the window capped at 1,024 tokens.
 An oversized passage contributes the portion closest to the anchor.
 
-HTTP and the CLI use `generation.context_length` from the selected file (16,384 tokens in the default configuration). The answer CLI accepts `--context-length`. HTTP deployments without a file can set `RAG_GENERATION_CONTEXT_LENGTH`.
+HTTP and benchmarks use `generation.context_length` from the selected file (16,384 tokens in the default configuration). Use `--context-length` to override the window for one `rag_eval` run. HTTP deployments without a file can set `RAG_GENERATION_CONTEXT_LENGTH`.
 Set `RAG_GENERATION_TOKENIZER` to a matching local tokenizer.json. For Qwen3 the
 engine also checks the local Qwen3 embedding model cache for its shared vocabulary.
 Without a local tokenizer it budgets one token per UTF-8 byte of message content.

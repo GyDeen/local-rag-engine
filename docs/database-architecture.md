@@ -26,7 +26,7 @@ Only the [Chroma adapter](../src/rag_storage/chroma.py) knows the physical field
 | Token count and provenance | Flat metadata keys such as `rag_token_count` and `rag_section` |
 | User attributes | Flat metadata keys such as `attr_product` and `attr_tags` |
 
-The two prefixes keep an attribute named `section` independent of the Markdown section. Public filters and CLI output keep their unprefixed names.
+The two prefixes keep an attribute named `section` independent of the Markdown section. Public filters keep their unprefixed names.
 
 All inserts and replacements go through `upsert_chunks()`. Chroma merges metadata on native upsert, so the adapter looks up IDs only, deletes matching records and adds the entire batch under one lock. Both public operations share `_write_transaction()`. The private `_delete_chunks()` and `_insert_chunks()` methods write to Chroma and stage the corresponding FTS5 changes by ID. For a replacement, the new text supersedes the pending deletion before SQLite commits. The two Chroma writes are not atomic. If insertion fails after deletion, retry the batch or resume the interrupted index build. The FTS5 recovery path reads plain document text directly. Neither the embedding input nor the BM25 body includes extra attributes.
 

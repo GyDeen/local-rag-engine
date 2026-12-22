@@ -22,7 +22,7 @@ def add_config_argument(parser: argparse.ArgumentParser) -> None:
         type=Path,
         required=not path,
         default=path or None,
-        help="JSON profile (required unless RAG_CONFIG is set). Try configs/default.json.",
+        help="JSON profile (required unless RAG_CONFIG is set).",
     )
 
 
@@ -78,8 +78,14 @@ def resolve_arguments(
     }
     if indexing:
         overrides["index"] = explicit(args, IndexSettings.model_fields)
-    elif args.question is None:
+    else:
         overrides["benchmark"] = explicit(args, BenchmarkSettings.model_fields)
+        if "limit" in overrides["benchmark"]:
+            # An explicit sample replaces a case selected by the profile.
+            overrides["benchmark"]["case_id"] = None
+        if overrides["benchmark"].get("generate") is False:
+            # Answer similarity is undefined for a retrieval-only run.
+            overrides["benchmark"]["cosine"] = False
         overrides["evaluation"] = explicit(args, ("cases",))
     try:
         args.settings = load_config(args.config, overrides)
